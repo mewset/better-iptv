@@ -20,6 +20,10 @@ This file is a developer-changelog, aimed towards development changes.
   - Thanks to @RyanBeckett (#99)
 - **Settings: hide the cast on detail pages** - Settings › Metadata › Detail page › "Show the cast" (`detail_show_cast`, on by default) turns off the row of TMDB cast photos at the bottom of a movie's or series' page
   - Thanks to @RyanBeckett (#108)
+- **Multiple player windows** - Settings › Playback › "Allow multiple player windows" (`mpv_multiple_windows`, off by default). With it on, a start while the followed mpv window still plays opens a new mpv beside it instead of replacing it (`MpvPlayer::launch`)
+  - The app follows only the first window: the now-playing bar, the status poll and Stop are about it. `play_channel`, `play_episode_with_season` and `play_series_episodes` return `"main"` or `"extra"`, and an extra start leaves `current_channel` and the dock alone. Once the first window closes, the next start is followed
+  - Extra windows are reaped when closed (on each start and status poll) and all end with the app (`stop_all`, on `RunEvent::Exit` and in `Drop`)
+  - Thanks to @chromozoom for the request (#119)
 
 ### Changed
 
