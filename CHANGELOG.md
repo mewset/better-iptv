@@ -38,6 +38,7 @@ This file is a developer-changelog, aimed towards development changes.
 
 ### Fixed
 
+- **Watch progress: only moving on to the next episode marks one watched** - The recorder marked every episode between the last playlist entry and the current one watched, so a jump (from the player's episode list, or MPV first reporting the top of a playlist that starts further in) could mark episodes nobody watched. Now only an advance of exactly one entry (the episode ended, or Next) marks the one left (`progress::step`)
 - **TMDB: titles named in another language than the search's** - a provider's "Harry Potter à l'école des sorciers (2001)" searched in English brings back the right film under its English title, which the matcher could not recognise, so the copy was stored as no match (no artwork, rating or year)
   - When no candidate's title resembles the name, the first two candidates with a compatible year (only the first, and not one dated past next year, when the name has no year) are checked against their translated titles (`/movie/{id}/translations`, `/tv/{id}/translations`; one request each, only on this path) via `translation_candidates` and `matches_a_translation`
   - On a library with French and German copies, all 16 Harry Potter titles that had no match now match their film. Rows stored as no match are searched again after a week, as before
