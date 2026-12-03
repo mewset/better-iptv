@@ -20,6 +20,7 @@ A simple overview of new features and improvements.
 
 ### Fixes
 
+- Skipping around in the player's episode list no longer marks the episodes in between as watched
 - Fixed movies and series named in another language, e.g. a French or German copy, getting no artwork or details
 
 ### Thanks
