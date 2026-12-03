@@ -23,7 +23,7 @@ local assdraw = require 'mp.assdraw'
 local options = require 'mp.options'
 local utils = require 'mp.utils'
 
-local opts = { series = '', live = false, accent = 'F2B441', font = 'Noto Sans', mpv = 'mpv', work = '' }
+local opts = { series = '', live = false, accent = 'F2B441', font = 'Noto Sans', mpv = 'mpv', work = '', guide = '' }
 options.read_options(opts, 'biptv-player')
 
 mp.set_property('osc', 'no')
@@ -106,6 +106,7 @@ local ICONS = {
   -- Two crossed bars
   close = 'm 3 5 l 5 3 l 12 10 l 19 3 l 21 5 l 14 12 l 21 19 l 19 21 l 12 14 l 5 21 l 3 19 l 10 12',
   check = 'm 3 12 l 5 10 l 9 14 l 19 4 l 21 6 l 9 18',
+  chevron = 'm 5 8 l 7 6 l 12 11 l 17 6 l 19 8 l 12 15',
 }
 
 -- A gear: eight teeth round a ring, the hole wound the other way so it stays open
@@ -142,6 +143,11 @@ local hidden_after = 3
 local targets = {} -- clickable rects of the last render: {x, y, w, h, fn, id}
 local hover_id = nil
 local panel = nil -- 'tracks' | 'episodes' | 'volume' | nil
+-- A panel column longer than the screen scrolls: its first shown row, by
+-- column title, kept while the panel stays open; and the areas the wheel
+-- scrolls in the last render ({x, y, w, h, key, max})
+local col_offset = {}
+local scroll_regions = {}
 local seeking = false
 
 local function prop(name, default)
@@ -506,23 +512,52 @@ local function draw_columns_panel(ass, anchor_x, anchor_hovered, cols, colw)
   colw = (colw or 340) * s
   local rows = 0
   for _, col in ipairs(cols) do rows = math.max(rows, #col[2]) end
-  local pw, ph = colw * #cols + 40 * s, 90 * s + rows * row + 20 * s
+  -- As many rows as fit between the top of the window and the controls; a
+  -- longer column (a film with twenty subtitle languages) scrolls
+  local fit = math.max(3, math.floor((h - 120 * s - 110 * s - 40 * s) / row))
+  local shown = math.min(rows, fit)
+  local pw, ph = colw * #cols + 40 * s, 90 * s + shown * row + 20 * s
   local px = math.min(w - pw - 20 * s, anchor_x - pw / 2)
   local py = h - 120 * s - ph
   if not anchor_hovered and not inside(px, py, pw, ph + 40 * s) then
     panel = nil
+    col_offset = {}
     return
   end
   rounded(ass, px, py, pw, ph, 6 * s, PANEL)
   for c, col in ipairs(cols) do
     local cx = px + 20 * s + (c - 1) * colw
+    local items = col[2]
+    local max_off = math.max(0, #items - shown)
+    local off = col_offset[col[1]]
+    if off == nil then
+      -- Opening: the selected item in view
+      off = 0
+      for i, item in ipairs(items) do
+        if item.selected and i > shown then off = i - shown end
+      end
+    end
+    off = math.max(0, math.min(off, max_off))
+    col_offset[col[1]] = off
     text(ass, cx + 30 * s, py + 30 * s, col[1], 34 * s, WHITE, 7, true)
-    for i, item in ipairs(col[2]) do
-      local ry = py + 80 * s + (i - 1) * row
+    for i = off + 1, math.min(#items, off + shown) do
+      local item = items[i]
+      local ry = py + 80 * s + (i - off - 1) * row
       local hovered = target(item.id, cx, ry, colw - 10 * s, row, item.fn)
       if item.selected then icon(ass, cx, ry + row / 2 - 12 * s, 24 * s, ICONS.check, WHITE) end
       text(ass, cx + 40 * s, ry + row / 2, item.label, 28 * s, (hovered or item.selected) and WHITE or GREY, 4,
         item.selected)
+    end
+    if max_off > 0 then
+      table.insert(scroll_regions, { x = cx, y = py, w = colw, h = ph, key = col[1], max = max_off })
+      -- More above or below: a quiet count beside the column's title, and at its foot
+      if off > 0 then
+        text(ass, cx + colw - 30 * s, py + 30 * s, '▲ ' .. off, 22 * s, GREY, 9, false)
+      end
+      local below = #items - off - shown
+      if below > 0 then
+        text(ass, cx + colw - 30 * s, py + ph - 10 * s, '▼ ' .. below .. ' more', 22 * s, GREY, 3, false)
+      end
     end
   end
 end
@@ -616,33 +651,217 @@ local function draw_settings_panel(ass, anchor_x, anchor_hovered)
   draw_columns_panel(ass, anchor_x, anchor_hovered, cols, 260)
 end
 
+-- The series' episodes, as Netflix lists them: a season picker, then the
+-- season's episodes with their progress. The app queues the whole series
+-- (titles "S2 E5 · Name") and hands over each one's watch progress in a
+-- guide file, one entry per playlist entry: { w = watched, p = position,
+-- d = duration }.
+local guide = nil
+local function load_guide()
+  if guide then return guide end
+  guide = {}
+  if opts.guide ~= '' then
+    local f = io.open(opts.guide, 'r')
+    if f then
+      local parsed = utils.parse_json(f:read('*a') or '')
+      f:close()
+      if type(parsed) == 'table' then guide = parsed end
+    end
+  end
+  return guide
+end
+
+-- An episode left for the next one (it ended, or Next) counts as watched,
+-- as the app records it; a jump (the episode list, or the player settling
+-- on the entry it starts at) marks nothing
+local passed = {}
+local last_pos = nil
+mp.observe_property('playlist-pos', 'number', function(_, pos)
+  if pos and last_pos and pos == last_pos + 1 then passed[last_pos] = true end
+  last_pos = pos
+end)
+
+local function parse_episode(title)
+  local season, number, name = title:match('^S(%d+) E(%d+) · (.*)$')
+  if season then return tonumber(season), tonumber(number), name end
+  return nil, nil, title
+end
+
+-- Watched, and how far through (0-1), for playlist entry `idx`
+local function episode_progress(idx, current)
+  if current then
+    local d, t = prop('duration', 0), prop('time-pos', 0)
+    if d > 0 then return t >= d * 0.9, t / d, math.max(0, d - t) end
+  end
+  local g = load_guide()[idx + 1] or {}
+  if passed[idx] then return true, 1, 0 end
+  local d, p = tonumber(g.d) or 0, tonumber(g.p) or 0
+  if g.w then return true, 1, 0 end
+  if d > 0 and p > 0 then return false, p / d, d - p end
+  return false, 0, 0
+end
+
+-- Choosing an episode in the list: the one playing just closes the list
+-- (playing it again would restart it, and the restart would overwrite its
+-- progress); another resumes where it was left, as the app's Resume does.
+-- Leaving an episode keeps its position for coming back to it.
+local pending_seek = nil
+local function choose_episode(idx)
+  local pos = playlist_pos()
+  if idx == pos then
+    panel = nil
+    render()
+    return
+  end
+  local g = load_guide()
+  local t, d = prop('time-pos', 0), prop('duration', 0)
+  if t > 30 then
+    local entry = g[pos + 1] or {}
+    entry.p, entry.d = t, d
+    if d > 0 and t >= d * 0.9 then entry.w = true end
+    g[pos + 1] = entry
+  end
+  local target_entry = g[idx + 1] or {}
+  local p, dd = tonumber(target_entry.p) or 0, tonumber(target_entry.d) or 0
+  if not target_entry.w and not passed[idx] and p > 30 and (dd == 0 or p < dd * 0.95) then
+    pending_seek = { idx = idx, t = p }
+  else
+    pending_seek = nil
+  end
+  mp.commandv('playlist-play-index', tostring(idx))
+end
+mp.register_event('file-loaded', function()
+  if pending_seek and playlist_pos() == pending_seek.idx then
+    mp.commandv('seek', tostring(pending_seek.t), 'absolute')
+  end
+  pending_seek = nil
+end)
+
+local episodes_season = nil -- the season shown, while the panel is open
+local season_menu = false
+
 local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
   local count = playlist_count()
   local pos = playlist_pos()
-  local row = 56 * s
-  local shown = math.min(count, 8)
-  local first = math.max(0, math.min(pos - 2, count - shown))
-  local pw, ph = 620 * s, 80 * s + shown * row + 16 * s
+  -- The playlist, grouped by season
+  local seasons, by_season, current_season = {}, {}, nil
+  for idx = 0, count - 1 do
+    local season, number, name = parse_episode(prop('playlist/' .. idx .. '/title', '') or '')
+    season = season or 0
+    if not by_season[season] then
+      by_season[season] = {}
+      table.insert(seasons, season)
+    end
+    table.insert(by_season[season], { idx = idx, number = number, name = name })
+    if idx == pos then current_season = season end
+  end
+  if #seasons == 0 then return end
+  if not episodes_season or not by_season[episodes_season] then
+    episodes_season = current_season or seasons[1]
+  end
+  local list = by_season[episodes_season]
+
+  local row, head = 96 * s, 100 * s
+  local fit = math.max(2, math.floor((h - 120 * s - head - 30 * s - 40 * s) / row))
+  local shown = math.min(#list, fit)
+  local pw, ph = 760 * s, head + shown * row + 20 * s
   local px = math.min(w - pw - 20 * s, anchor_x - pw / 2)
   local py = h - 120 * s - ph
   if not anchor_hovered and not inside(px, py, pw, ph + 40 * s) then
     panel = nil
+    episodes_season = nil
+    season_menu = false
+    col_offset = {}
     return
   end
   rounded(ass, px, py, pw, ph, 6 * s, PANEL)
-  text(ass, px + 30 * s, py + 26 * s, opts.series ~= '' and opts.series or 'Episodes', 34 * s, WHITE, 7, true)
-  for i = 0, shown - 1 do
-    local idx = first + i
-    local title = prop('playlist/' .. idx .. '/title', '') or ''
-    local ry = py + 76 * s + i * row
-    local current = idx == pos
-    local hovered = target('episode-' .. idx, px + 10 * s, ry, pw - 20 * s, row, function()
-      mp.commandv('playlist-play-index', tostring(idx))
+  local series = opts.series ~= '' and opts.series or 'Episodes'
+  text(ass, px + 34 * s, py + head / 2, series, 36 * s, WHITE, 4, true)
+
+  -- The season picker (only with more than one season)
+  local menu_x, menu_y, menu_w = px + pw - 300 * s, py + 22 * s, 266 * s
+  if #seasons > 1 then
+    local label = episodes_season == 0 and 'Specials' or ('Season ' .. episodes_season)
+    local hovered = target('season-menu', menu_x, menu_y, menu_w, 56 * s, function()
+      season_menu = not season_menu
+      render()
     end)
-    if current or hovered then rect(ass, px + 10 * s, ry, pw - 20 * s, row, '000000', current and '60' or '90') end
-    local se, name = split_title(title)
-    text(ass, px + 30 * s, ry + row / 2, (se and (se .. '   ') or '') .. name, 28 * s,
-      (current or hovered) and WHITE or GREY, 4, current)
+    rounded(ass, menu_x, menu_y, menu_w, 56 * s, 4 * s, hovered and '505050' or '3A3A3A')
+    text(ass, menu_x + 24 * s, menu_y + 28 * s, label, 28 * s, WHITE, 4, true)
+    icon(ass, menu_x + menu_w - 46 * s, menu_y + 16 * s, 24 * s, ICONS.chevron, WHITE)
+  end
+
+  -- The season's episodes, scrolled to the one playing when it opens
+  local key = 'episodes-' .. episodes_season
+  local max_off = math.max(0, #list - shown)
+  local off = col_offset[key]
+  if off == nil then
+    off = 0
+    for i, ep in ipairs(list) do
+      if ep.idx == pos and i > shown then off = i - math.ceil(shown / 2) end
+    end
+  end
+  off = math.max(0, math.min(off, max_off))
+  col_offset[key] = off
+  for i = off + 1, math.min(#list, off + shown) do
+    local ep = list[i]
+    local ry = py + head + (i - off - 1) * row
+    local current = ep.idx == pos
+    local hovered = not season_menu and target('episode-' .. ep.idx, px + 10 * s, ry, pw - 20 * s, row, function()
+      choose_episode(ep.idx)
+    end)
+    if current or hovered then
+      rounded(ass, px + 10 * s, ry + 4 * s, pw - 20 * s, row - 8 * s, 4 * s, '000000', current and '50' or '80')
+    end
+    local watched, frac, left = episode_progress(ep.idx, current)
+    local lit = current or hovered
+    -- Number, title, and the progress bar under the title
+    text(ass, px + 74 * s, ry + row / 2, tostring(ep.number or i), 40 * s, lit and WHITE or GREY, 6, false)
+    local title_x = px + 108 * s
+    text(ass, title_x, ry + 36 * s, ep.name, 30 * s, lit and WHITE or GREY, 4, current)
+    if watched or frac > 0 then
+      local bw = 380 * s
+      rect(ass, title_x, ry + 64 * s, bw, 6 * s, TRACK)
+      rect(ass, title_x, ry + 64 * s, bw * math.min(1, frac), 6 * s, watched and BUFFERED or ACCENT)
+    end
+    -- On the right: playing, watched, or time left
+    local rx = px + pw - 40 * s
+    if current then
+      text(ass, rx, ry + row / 2, 'Playing', 24 * s, ACCENT, 6, true)
+    elseif watched then
+      icon(ass, rx - 30 * s, ry + row / 2 - 15 * s, 30 * s, ICONS.check, GREY)
+    elseif frac > 0 and left > 60 then
+      text(ass, rx, ry + row / 2, math.floor(left / 60 + 0.5) .. ' min left', 24 * s, GREY, 6, false)
+    end
+  end
+  if max_off > 0 then
+    table.insert(scroll_regions, { x = px, y = py + head, w = pw, h = ph - head, key = key, max = max_off })
+    if off > 0 then text(ass, px + pw / 2, py + head - 6 * s, '▲ ' .. off .. ' more', 22 * s, GREY, 2, false) end
+    local below = #list - off - shown
+    if below > 0 then text(ass, px + pw / 2, py + ph - 6 * s, '▼ ' .. below .. ' more', 22 * s, GREY, 2, false) end
+  end
+
+  -- The season list over the episodes, under its button
+  if season_menu and #seasons > 1 then
+    local item = 60 * s
+    local mh = math.min(#seasons, 8) * item + 16 * s
+    local my = menu_y + 64 * s
+    rounded(ass, menu_x, my, menu_w, mh, 4 * s, '1E1E1E')
+    for k = 1, math.min(#seasons, 8) do
+      local season = seasons[k]
+      local iy = my + 8 * s + (k - 1) * item
+      local chosen = season == episodes_season
+      local hovered = target('season-' .. season, menu_x, iy, menu_w, item, function()
+        episodes_season = season
+        season_menu = false
+        col_offset['episodes-' .. season] = nil
+        render()
+      end)
+      if hovered then rect(ass, menu_x, iy, menu_w, item, '505050', '40') end
+      local label = season == 0 and 'Specials' or ('Season ' .. season)
+      text(ass, menu_x + 24 * s, iy + item / 2, label, 28 * s, (chosen or hovered) and WHITE or GREY, 4, chosen)
+      text(ass, menu_x + menu_w - 20 * s, iy + item / 2, #by_season[season] .. ' ep', 22 * s, GREY, 6, false)
+    end
   end
 end
 
@@ -690,12 +909,41 @@ end
 -- Render
 ---------------------------------------------------------------------------
 
+-- The wheel scrolls a long panel column while one is open; otherwise it is
+-- left to MPV's own bindings (it is only bound while it is needed)
+local wheel_bound = false
+
+local function scroll_at_mouse(delta)
+  for _, r in ipairs(scroll_regions) do
+    if inside(r.x, r.y, r.w, r.h) then
+      col_offset[r.key] = math.max(0, math.min((col_offset[r.key] or 0) + delta, r.max))
+      render()
+      return true
+    end
+  end
+  return false
+end
+
+function sync_wheel()
+  local want = #scroll_regions > 0
+  if want and not wheel_bound then
+    mp.add_forced_key_binding('WHEEL_UP', 'biptv-wheel-up', function() scroll_at_mouse(-2) end)
+    mp.add_forced_key_binding('WHEEL_DOWN', 'biptv-wheel-down', function() scroll_at_mouse(2) end)
+    wheel_bound = true
+  elseif not want and wheel_bound then
+    mp.remove_key_binding('biptv-wheel-up')
+    mp.remove_key_binding('biptv-wheel-down')
+    wheel_bound = false
+  end
+end
+
 local function draw_now()
   local dims = mp.get_property_native('osd-dimensions')
   if not dims or dims.w == 0 then return end
   w, h = dims.w, dims.h
   s = math.min(w / 1920, h / 1080) * 1.1
   targets = {}
+  scroll_regions = {}
   local ass = assdraw.ass_new()
 
   if visible then
@@ -758,6 +1006,7 @@ local function draw_now()
   if not opts.live then draw_next_episode_card(ass) end
 
   if not (visible and preview_wanted) then preview_hide() end
+  sync_wheel()
 
   -- Unchanged frames are not sent: an overlay update makes MPV redraw the OSD
   local key = w .. 'x' .. h .. ass.text

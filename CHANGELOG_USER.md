@@ -17,11 +17,14 @@ A simple overview of new features and improvements.
 
 ### Improvements
 
+- The player's episode list shows every season with a season picker, earlier episodes included, and each episode's progress; choosing one resumes it
+- Long lists in the player (many subtitle languages) scroll instead of running off the screen
 - Search results are now split into Movies, Series and Live TV, and a movie or series in the results opens its page
 - Series episodes now show when they aired
 
 ### Fixes
 
+- Skipping around in the player's episode list no longer marks the episodes in between as watched
 - Fixed movies and series named in another language, e.g. a French or German copy, getting no artwork or details
 
 ### Thanks

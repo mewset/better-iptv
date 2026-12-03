@@ -320,10 +320,12 @@ describe('DetailView for a series', () => {
       'mp4',
       "Cat's in the Bag",
       [
+        { id: '11', title: 'S1 E1 · Pilot', extension: 'mp4' },
         { id: '12', title: "S1 E2 · Cat's in the Bag", extension: 'mp4' },
         { id: '21', title: 'S2 E1 · Seven Thirty-Seven', extension: 'mp4' },
       ],
-      300
+      300,
+      1
     );
     setProgress([]);
   });
@@ -348,7 +350,7 @@ describe('DetailView for a series', () => {
     });
   });
 
-  it('Play S1 E1 and an episode row both pass the remaining episodes in order', async () => {
+  it('Play S1 E1 and an episode row queue the whole series and start at the episode', async () => {
     const { onPlayEpisode } = renderSeries();
     await screen.findByText('Pilot');
     fireEvent.click(screen.getByRole('button', { name: 'Play S1 E1' }));
@@ -357,12 +359,13 @@ describe('DetailView for a series', () => {
       'mp4',
       'Pilot',
       [
-        // The rest of the series, into season 2, titled for the player
+        // The whole series, into season 2, titled for the player
         { id: '11', title: 'S1 E1 · Pilot', extension: 'mp4' },
         { id: '12', title: "S1 E2 · Cat's in the Bag", extension: 'mp4' },
         { id: '21', title: 'S2 E1 · Seven Thirty-Seven', extension: 'mp4' },
       ],
-      undefined
+      undefined,
+      0
     );
     fireEvent.click(screen.getByRole('button', { name: "Play Cat's in the Bag" }));
     expect(onPlayEpisode).toHaveBeenLastCalledWith(
@@ -370,10 +373,13 @@ describe('DetailView for a series', () => {
       'mp4',
       "Cat's in the Bag",
       [
+        // The whole series, into season 2, titled for the player
+        { id: '11', title: 'S1 E1 · Pilot', extension: 'mp4' },
         { id: '12', title: "S1 E2 · Cat's in the Bag", extension: 'mp4' },
         { id: '21', title: 'S2 E1 · Seven Thirty-Seven', extension: 'mp4' },
       ],
-      undefined
+      undefined,
+      1
     );
   });
 
@@ -398,10 +404,12 @@ describe('DetailView for a series', () => {
       'mp4',
       "Cat's in the Bag",
       [
+        { id: '11', title: 'S1 E1 · Pilot', extension: 'mp4' },
         { id: '12', title: "S1 E2 · Cat's in the Bag", extension: 'mp4' },
         { id: '21', title: 'S2 E1 · Seven Thirty-Seven', extension: 'mp4' },
       ],
-      undefined
+      undefined,
+      1
     );
 
     fireEvent.click(list);

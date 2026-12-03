@@ -696,7 +696,8 @@ export default function MainScreen() {
       extension: string,
       title: string,
       remainingEpisodes?: Array<{ id: string; title: string; extension: string }>,
-      startSecs?: number
+      startSecs?: number,
+      startIndex?: number
     ) => {
       if (!currentPlaylist) return;
       // The series the episodes belong to, for watch progress
@@ -714,7 +715,8 @@ export default function MainScreen() {
             currentPlaylist,
             remainingEpisodes,
             seriesChannelId,
-            startSecs
+            startSecs,
+            startIndex
           );
         } else {
           const ids = (
@@ -727,7 +729,8 @@ export default function MainScreen() {
             title,
             startSecs,
             seriesChannelId,
-            remainingEpisodes?.map((e) => ({ id: e.id, title: e.title }))
+            remainingEpisodes?.map((e) => ({ id: e.id, title: e.title })),
+            remainingEpisodes && remainingEpisodes.length > 0 ? startIndex : undefined
           );
         }
       } catch (err) {

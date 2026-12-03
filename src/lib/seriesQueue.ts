@@ -5,29 +5,36 @@ import { episodesInOrder } from './watchProgress';
 export type QueuedEpisode = { id: string; title: string; extension: string };
 
 /** Most episodes queued in the player at once. */
-export const MAX_QUEUE = 60;
+export const MAX_QUEUE = 400;
+
+/** The player's queue and the episode in it to start at. */
+export type SeriesQueue = { queue: QueuedEpisode[]; start: number };
 
 /**
- * What the player gets when an episode starts: it, then the rest of the
- * series in viewing order (into the next seasons; specials only when starting
- * in them), each titled "S2 E5 · Name" for the player's title and episode list.
+ * What the player gets when an episode starts: the whole series in viewing
+ * order (specials apart: only when starting in them), each titled "S2 E5 ·
+ * Name" for the player's title and episode list, and where in it the episode
+ * is. The player's episode list shows every season, earlier episodes
+ * included. A series past MAX_QUEUE episodes is queued around the episode.
  */
 export function queueFrom(
   series: SeriesInfo,
   episodeId: string,
   titleOf: (episode: Episode) => string
-): QueuedEpisode[] {
+): SeriesQueue {
   const order = episodesInOrder(series);
   const at = order.findIndex((e) => e.episode.id === episodeId);
-  if (at === -1) return [];
+  if (at === -1) return { queue: [], start: 0 };
   const special = order[at].season === '0';
-  return order
-    .slice(at)
-    .filter((e) => (e.season === '0') === special)
-    .slice(0, MAX_QUEUE)
-    .map(({ season, episode }) => ({
+  const group = order.filter((e) => (e.season === '0') === special);
+  const index = group.findIndex((e) => e.episode.id === episodeId);
+  const from = Math.max(0, Math.min(index - Math.floor(MAX_QUEUE / 2), group.length - MAX_QUEUE));
+  return {
+    queue: group.slice(from, from + MAX_QUEUE).map(({ season, episode }) => ({
       id: episode.id,
       title: `S${season} E${episode.episode_num} · ${titleOf(episode)}`,
       extension: episode.container_extension,
-    }));
+    })),
+    start: index - from,
+  };
 }

@@ -12,15 +12,33 @@ const show: SeriesInfo = {
 };
 
 describe('queueFrom', () => {
-  it('queues from the episode on, into the next seasons, titled for the player', () => {
-    expect(queueFrom(show, '12', (e) => `Name ${e.id}`)).toEqual([
-      { id: '12', title: 'S1 E2 · Name 12', extension: 'mkv' },
-      { id: '21', title: 'S2 E1 · Name 21', extension: 'mkv' },
-    ]);
+  it('queues the whole series, titled for the player, and starts at the episode', () => {
+    expect(queueFrom(show, '12', (e) => `Name ${e.id}`)).toEqual({
+      queue: [
+        { id: '11', title: 'S1 E1 · Name 11', extension: 'mkv' },
+        { id: '12', title: 'S1 E2 · Name 12', extension: 'mkv' },
+        { id: '21', title: 'S2 E1 · Name 21', extension: 'mkv' },
+      ],
+      start: 1,
+    });
   });
 
   it('keeps specials apart, and knows no unknown episode', () => {
-    expect(queueFrom(show, 's1', (e) => e.id).map((e) => e.id)).toEqual(['s1']);
-    expect(queueFrom(show, 'nope', (e) => e.id)).toEqual([]);
+    const special = queueFrom(show, 's1', (e) => e.id);
+    expect(special.queue.map((e) => e.id)).toEqual(['s1']);
+    expect(special.start).toBe(0);
+    expect(queueFrom(show, 'nope', (e) => e.id)).toEqual({ queue: [], start: 0 });
+  });
+
+  it('queues a very long series around the episode', () => {
+    const many: SeriesInfo = {
+      info: { name: 'Long' },
+      seasons: [],
+      episodes: { '1': Array.from({ length: 500 }, (_, i) => ep(`e${i + 1}`, i + 1)) },
+    };
+    const { queue, start } = queueFrom(many, 'e450', (e) => e.id);
+    expect(queue).toHaveLength(400);
+    expect(queue[start].id).toBe('e450');
+    expect(queue[queue.length - 1].id).toBe('e500');
   });
 });

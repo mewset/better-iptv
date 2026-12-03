@@ -37,7 +37,9 @@ interface UseChannelPlaybackResult {
     playlist: Playlist,
     remainingEpisodes?: PlaylistEpisode[],
     seriesChannelId?: number,
-    startSecs?: number
+    startSecs?: number,
+    /** The episode in `remainingEpisodes` to start at */
+    startIndex?: number
   ) => Promise<void>;
   /** Play stored M3U episodes by database id, in the order given */
   playLocalEpisodes: (
@@ -45,7 +47,9 @@ interface UseChannelPlaybackResult {
     title: string,
     startSecs?: number,
     seriesChannelId?: number,
-    queue?: QueuedTitle[]
+    queue?: QueuedTitle[],
+    /** The episode in `episodeIds` to start at */
+    startIndex?: number
   ) => Promise<void>;
 }
 
@@ -188,7 +192,8 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
       playlist: Playlist,
       remainingEpisodes?: PlaylistEpisode[],
       seriesChannelId?: number,
-      startSecs?: number
+      startSecs?: number,
+      startIndex?: number
     ) => {
       if (!playlist.url || !playlist.xtream_username || !playlist.xtream_password) {
         logger.error('Missing Xtream credentials');
@@ -206,10 +211,15 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
           playlist.xtream_password,
           season ? remainingEpisodes : [{ id: episodeId, title, extension }],
           seriesChannelId,
-          startSecs
+          startSecs,
+          season ? startIndex : undefined
         );
         setCurrentChannel(episodeChannel(title));
-        recordEpisodes(seriesChannelId, season ? remainingEpisodes : [{ id: episodeId, title }]);
+        // The bar's queue starts at the episode playing
+        recordEpisodes(
+          seriesChannelId,
+          season ? remainingEpisodes.slice(startIndex ?? 0) : [{ id: episodeId, title }]
+        );
         setIsPlaying(true);
       } catch (err) {
         logger.error('Failed to play episode:', err);
@@ -229,13 +239,14 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
       title: string,
       startSecs?: number,
       seriesChannelId?: number,
-      queue?: QueuedTitle[]
+      queue?: QueuedTitle[],
+      startIndex?: number
     ) => {
       if (!beginPlaybackStart()) return;
       try {
-        await playSeriesEpisodes(episodeIds, startSecs);
+        await playSeriesEpisodes(episodeIds, startSecs, startIndex);
         setCurrentChannel(episodeChannel(title));
-        recordEpisodes(seriesChannelId, queue);
+        recordEpisodes(seriesChannelId, queue?.slice(startIndex ?? 0));
         setIsPlaying(true);
       } catch (err) {
         logger.error('Failed to play local episodes:', err);

@@ -55,7 +55,27 @@ pub fn playlist(entries: &[(String, String)]) -> String {
 
 /// MPV arguments that play `entries` (title, address) in order, the first
 /// from `start_secs`. The script deletes the playlist file once read.
-pub fn args(entries: &[(String, String)], start_secs: Option<f64>) -> Result<Vec<String>> {
+/// Watch progress of one queued episode, for the player's episode list
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct GuideEntry {
+    /// Watched (to the end, or marked so)
+    pub w: bool,
+    /// Where it was left, in seconds; 0 when not started
+    pub p: f64,
+    /// Its length in seconds, when known
+    pub d: f64,
+}
+
+/// MPV arguments for a queue of titled episodes: the playlist (private, it
+/// holds the provider login), the entry to start at (`start`, the whole
+/// series is queued), the resume point within it, and the episode guide
+/// (`guide`, one entry per playlist entry) for the controls' episode list.
+pub fn args(
+    entries: &[(String, String)],
+    start_secs: Option<f64>,
+    start: usize,
+    guide: &[GuideEntry],
+) -> Result<Vec<String>> {
     let dir = work_dir()?;
     let script = dir.join("episodes.lua");
     std::fs::write(&script, SCRIPT).context("could not write the episodes script")?;
@@ -64,15 +84,30 @@ pub fn args(entries: &[(String, String)], start_secs: Option<f64>) -> Result<Vec
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
     write_private(&path, &playlist(entries))?;
-    let start = start_secs
+    let resume = start_secs
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(0.0);
-    Ok(vec![
+    let mut out = vec![
         format!("--script={}", script.display()),
         format!("--script-opts-append=biptv-playlist={}", path.display()),
-        format!("--script-opts-append=biptv-start={start:.0}"),
+        format!("--script-opts-append=biptv-start={resume:.0}"),
         format!("--playlist={}", path.display()),
-    ])
+    ];
+    if start > 0 && start < entries.len() {
+        out.push(format!("--playlist-start={start}"));
+    }
+    if !guide.is_empty() {
+        let guide_path = dir.join(format!(
+            "guide-{}.json",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        write_private(&guide_path, &serde_json::to_string(guide)?)?;
+        out.push(format!(
+            "--script-opts-append=biptv-player-guide={}",
+            guide_path.display()
+        ));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -92,8 +127,47 @@ mod tests {
     }
 
     #[test]
+    fn args_start_inside_the_queue_and_hand_over_the_guide() {
+        let entries = vec![
+            ("S1 E1 · A".to_string(), "http://p/1".to_string()),
+            ("S1 E2 · B".to_string(), "http://p/2".to_string()),
+        ];
+        let guide = vec![
+            GuideEntry {
+                w: true,
+                p: 0.0,
+                d: 0.0,
+            },
+            GuideEntry {
+                w: false,
+                p: 600.0,
+                d: 2400.0,
+            },
+        ];
+        let args = args(&entries, None, 1, &guide).unwrap();
+        assert!(args.contains(&"--playlist-start=1".to_string()));
+        let guide_arg = args
+            .iter()
+            .find_map(|a| a.strip_prefix("--script-opts-append=biptv-player-guide="))
+            .expect("the guide is handed over");
+        let json = std::fs::read_to_string(guide_arg).unwrap();
+        assert_eq!(
+            json,
+            r#"[{"w":true,"p":0.0,"d":0.0},{"w":false,"p":600.0,"d":2400.0}]"#
+        );
+        std::fs::remove_file(guide_arg).unwrap();
+        std::fs::remove_file(args[3].strip_prefix("--playlist=").unwrap()).unwrap();
+        // Starting at the top needs no start, and no progress no guide
+        let plain = super::args(&entries, None, 0, &[]).unwrap();
+        assert!(!plain
+            .iter()
+            .any(|a| a.starts_with("--playlist-start") || a.contains("guide")));
+        std::fs::remove_file(plain[3].strip_prefix("--playlist=").unwrap()).unwrap();
+    }
+
+    #[test]
     fn args_point_mpv_at_a_private_playlist_and_the_resume_point() {
-        let args = args(&[("A".into(), "http://p/1".into())], Some(1234.4)).unwrap();
+        let args = args(&[("A".into(), "http://p/1".into())], Some(1234.4), 0, &[]).unwrap();
         let path = args[3].strip_prefix("--playlist=").unwrap();
         assert!(std::fs::read_to_string(path)
             .unwrap()

@@ -41,7 +41,7 @@ describe('useChannelPlayback.playLocalEpisodes', () => {
       await result.current.playLocalEpisodes([31, 32, 33], 'Pilot');
     });
 
-    expect(playSeriesEpisodes).toHaveBeenCalledWith([31, 32, 33], undefined);
+    expect(playSeriesEpisodes).toHaveBeenCalledWith([31, 32, 33], undefined, undefined);
     const state = usePlayerStore.getState();
     expect(state.isPlaying).toBe(true);
     expect(state.currentChannel?.name).toBe('Pilot');
@@ -278,6 +278,7 @@ describe('useChannelPlayback sends ids and episodes, never stream URLs', () => {
       's3cret',
       [{ id: '901', title: 'Pilot', extension: 'mkv' }],
       undefined,
+      undefined,
       undefined
     );
     expect(usePlayerStore.getState().currentChannel).toEqual({
@@ -303,6 +304,7 @@ describe('useChannelPlayback sends ids and episodes, never stream URLs', () => {
       'alice',
       's3cret',
       rest,
+      undefined,
       undefined,
       undefined
     );

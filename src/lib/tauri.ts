@@ -162,7 +162,9 @@ export async function playEpisodeWithSeason(
   password: string,
   episodes: PlaylistEpisode[],
   seriesChannelId?: number,
-  startSecs?: number
+  startSecs?: number,
+  /** The episode in `episodes` to start at (the whole series is queued) */
+  startIndex?: number
 ): Promise<void> {
   return await invoke('play_episode_with_season', {
     serverUrl,
@@ -172,6 +174,7 @@ export async function playEpisodeWithSeason(
     // Left out when unknown, so older payloads stay as they were
     ...(seriesChannelId === undefined ? {} : { seriesChannelId }),
     ...(startSecs === undefined ? {} : { startSecs }),
+    ...(startIndex === undefined || startIndex === 0 ? {} : { startIndex }),
   });
 }
 
@@ -181,11 +184,17 @@ export async function getLocalSeriesInfo(channelId: number): Promise<SeriesInfo>
 }
 
 /** Queue stored M3U episodes in MPV, in the order given. */
-export async function playSeriesEpisodes(episodeIds: number[], startSecs?: number): Promise<void> {
-  return await invoke(
-    'play_series_episodes',
-    startSecs === undefined ? { episodeIds } : { episodeIds, startSecs }
-  );
+export async function playSeriesEpisodes(
+  episodeIds: number[],
+  startSecs?: number,
+  /** The episode in `episodeIds` to start at (the whole series is queued) */
+  startIndex?: number
+): Promise<void> {
+  return await invoke('play_series_episodes', {
+    episodeIds,
+    ...(startSecs === undefined ? {} : { startSecs }),
+    ...(startIndex === undefined || startIndex === 0 ? {} : { startIndex }),
+  });
 }
 
 /** Whether the player is paused; null without a player. */
