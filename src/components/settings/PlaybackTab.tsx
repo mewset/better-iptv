@@ -20,6 +20,8 @@ interface PlaybackTabProps {
   onDeinterlaceChange: (mode: DeinterlaceMode) => void;
   startFullscreen: boolean;
   onStartFullscreenChange: (enabled: boolean) => void;
+  multipleWindows: boolean;
+  onMultipleWindowsChange: (enabled: boolean) => void;
 
   // Cache
   cacheSecs: number;
@@ -45,6 +47,8 @@ export default function PlaybackTab({
   onDeinterlaceChange,
   startFullscreen,
   onStartFullscreenChange,
+  multipleWindows,
+  onMultipleWindowsChange,
   cacheSecs,
   onCacheSecsChange,
   startVolume,
@@ -126,6 +130,13 @@ export default function PlaybackTab({
             description="Open video player in fullscreen mode"
             checked={startFullscreen}
             onChange={onStartFullscreenChange}
+          />
+
+          <ToggleRow
+            title="Allow multiple player windows"
+            description="Open each new channel in its own player window. The app follows the first one; close the others in the player."
+            checked={multipleWindows}
+            onChange={onMultipleWindowsChange}
           />
         </div>
       </section>

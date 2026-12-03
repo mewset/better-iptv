@@ -4,6 +4,7 @@ use crate::commands::with_db;
 use crate::db::queries;
 use crate::error::AppError;
 use crate::playback;
+use crate::playback::mpv::PlayerWindow;
 use crate::playlist::{fetch_series_info, SeriesInfo, XtreamCredentials};
 use crate::series_domain::{self, PlaylistEpisode};
 use crate::state::{AppState, CurrentChannel};
@@ -59,7 +60,7 @@ pub async fn play_episode_with_season(
     username: String,
     password: String,
     episodes: Vec<PlaylistEpisode>,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     series_domain::validate_episodes(&episodes)?;
     series_domain::validate_server_url(&server_url)?;
     series_domain::validate_credentials(&username, &password)?;
@@ -75,18 +76,23 @@ pub async fn play_episode_with_season(
     })
     .await?;
 
-    playback::play_playlist(state.mpv_player.clone(), urls, titles, settings).await?;
+    let window = playback::play_playlist(state.mpv_player.clone(), urls, titles, settings).await?;
 
-    *state.current_channel.write().await = Some(CurrentChannel {
-        id: None,
-        name: first_title.clone(),
-        url: first_url,
-        content_type: "series".to_string(),
-    });
+    if window == PlayerWindow::Main {
+        *state.current_channel.write().await = Some(CurrentChannel {
+            id: None,
+            name: first_title.clone(),
+            url: first_url,
+            content_type: "series".to_string(),
+        });
+    }
 
-    info!("Playing series episode: {}", first_title);
+    info!(
+        "Playing series episode: {} in the {:?} window",
+        first_title, window
+    );
 
-    Ok(())
+    Ok(window)
 }
 
 /// Seasons and episodes of an M3U series, read from `series_episodes`.
@@ -116,7 +122,7 @@ pub async fn get_local_series_info(
 pub async fn play_series_episodes(
     state: State<'_, AppState>,
     episode_ids: Vec<i64>,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     if episode_ids.is_empty() {
         return Err(AppError::InvalidInput("No episodes provided".to_string()));
     }
@@ -134,20 +140,23 @@ pub async fn play_series_episodes(
     let titles: Vec<String> = episodes.iter().map(|e| e.title.clone()).collect();
     let first = &episodes[0];
 
-    playback::play_playlist(state.mpv_player.clone(), urls, titles, settings).await?;
+    let window = playback::play_playlist(state.mpv_player.clone(), urls, titles, settings).await?;
 
-    *state.current_channel.write().await = Some(CurrentChannel {
-        id: None,
-        name: first.title.clone(),
-        url: first.url.clone(),
-        content_type: "series".to_string(),
-    });
+    if window == PlayerWindow::Main {
+        *state.current_channel.write().await = Some(CurrentChannel {
+            id: None,
+            name: first.title.clone(),
+            url: first.url.clone(),
+            content_type: "series".to_string(),
+        });
+    }
 
     info!(
-        "Playing M3U series episode: {} ({} queued)",
+        "Playing M3U series episode: {} ({} queued) in the {:?} window",
         first.title,
-        episodes.len()
+        episodes.len(),
+        window
     );
 
-    Ok(())
+    Ok(window)
 }

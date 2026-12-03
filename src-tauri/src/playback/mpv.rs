@@ -152,7 +152,13 @@ const QUEUE_WINDOW_TITLE: &str = "${media-title}";
 
 /// MPV player controller using external process approach
 pub struct MpvPlayer {
+    /// The window the app follows: the now-playing bar, the status poll and
+    /// Stop are all about this one.
     process: Option<Child>,
+    /// Windows opened beside `process` while multiple windows are allowed.
+    /// The app does not follow them: it only reaps the ones the viewer has
+    /// closed and ends the rest when it exits.
+    extra: Vec<Child>,
     /// Set when the last process exited with a failure code, until `status()` reports it.
     last_exit_failure: Option<PlaybackFailure>,
 }
@@ -179,6 +185,7 @@ impl MpvPlayer {
     pub fn new() -> Self {
         Self {
             process: None,
+            extra: Vec::new(),
             last_exit_failure: None,
         }
     }
@@ -286,27 +293,44 @@ impl MpvPlayer {
         debug!("MPV command: mpv {}", safe_args.join(" "));
     }
 
-    /// Spawn MPV process and store handle
-    fn spawn_mpv(&mut self, cmd: &mut Command) -> Result<()> {
-        let child = cmd.spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => anyhow::anyhow!(
-                "mpv could not be started because it was not found. Is mpv installed?"
-            ),
-            _ => anyhow::Error::new(e).context("mpv could not be started"),
-        })?;
+    /// Start `cmd`: beside the followed window when multiple windows are
+    /// allowed and it is still playing, otherwise in place of it.
+    fn launch(&mut self, cmd: &mut Command, multiple_windows: bool) -> Result<PlayerWindow> {
+        self.reap_extra();
 
-        self.process = Some(child);
+        if multiple_windows && self.is_playing() {
+            self.extra.push(spawn_child(cmd)?);
+            return Ok(PlayerWindow::Extra);
+        }
+
+        self.stop()?;
+        self.process = Some(spawn_child(cmd)?);
         self.last_exit_failure = None;
-        Ok(())
+        Ok(PlayerWindow::Main)
+    }
+
+    /// Whether the followed window is still open.
+    fn is_playing(&mut self) -> bool {
+        self.process
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
+    /// Forget the extra windows the viewer has closed, which also reaps them.
+    fn reap_extra(&mut self) {
+        self.extra
+            .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
     }
 
     /// Play a stream URL with playback options
-    pub fn play_stream(&mut self, url: &str, options: &MpvPlaybackOptions) -> Result<()> {
+    pub fn play_stream(
+        &mut self,
+        url: &str,
+        options: &MpvPlaybackOptions,
+        multiple_windows: bool,
+    ) -> Result<PlayerWindow> {
         // Validate URL before passing to MPV
         validate_stream_url(url)?;
-
-        // Stop any existing playback
-        self.stop()?;
 
         // Build MPV command
         let mut cmd = mpv_command();
@@ -315,7 +339,7 @@ impl MpvPlayer {
 
         // Log and spawn
         Self::log_command(&cmd, None);
-        self.spawn_mpv(&mut cmd)
+        self.launch(&mut cmd, multiple_windows)
     }
 
     /// The files of a queue, each with its own title. A per-file option
@@ -346,7 +370,8 @@ impl MpvPlayer {
         urls: &[String],
         titles: &[String],
         options: &MpvPlaybackOptions,
-    ) -> Result<()> {
+        multiple_windows: bool,
+    ) -> Result<PlayerWindow> {
         if urls.is_empty() {
             return Err(anyhow::anyhow!("There are no episodes to play"));
         }
@@ -356,9 +381,6 @@ impl MpvPlayer {
             validate_stream_url(url)
                 .with_context(|| format!("Queued episode {} cannot be played", i + 1))?;
         }
-
-        // Stop any existing playback
-        self.stop()?;
 
         // Build MPV command. The window follows the title of the file that
         // is playing, which `queue_args` sets for each one.
@@ -374,39 +396,34 @@ impl MpvPlayer {
 
         // Log and spawn
         Self::log_command(&cmd, Some(urls.len()));
-        self.spawn_mpv(&mut cmd)
+        self.launch(&mut cmd, multiple_windows)
     }
 
-    /// Stop current playback with timeout to prevent hanging
+    /// Stop the followed window. Extra windows play on: the viewer closes
+    /// those in mpv.
     pub fn stop(&mut self) -> Result<()> {
-        if let Some(mut child) = self.process.take() {
-            // Send kill signal
-            let _ = child.kill();
+        match self.process.take() {
+            Some(child) => end_process(child),
+            None => Ok(()),
+        }
+    }
 
-            // Wait with timeout (5 seconds) to prevent indefinite blocking
-            match child
-                .wait_timeout(Duration::from_secs(5))
-                .context("The running mpv could not be stopped")?
-            {
-                Some(_status) => {
-                    // Process terminated normally
-                }
-                None => {
-                    // Process didn't respond within timeout, force kill
-                    warn!("MPV process did not respond to kill signal, forcing termination");
-                    let _ = child.kill();
-                    // Try waiting again briefly
-                    let _ = child.wait_timeout(Duration::from_secs(1));
-                }
+    /// Stop every window, the extra ones too. What the app does when it exits.
+    pub fn stop_all(&mut self) -> Result<()> {
+        let mut result = self.stop();
+        for child in self.extra.drain(..) {
+            if let Err(e) = end_process(child) {
+                result = result.and(Err(e));
             }
         }
-        Ok(())
+        result
     }
 
     /// Poll the process and report whether it is still playing and, if it has
     /// exited, whether it exited on a failure and whose. A failure is
     /// reported once: the next call after it reads `failure: None`.
     pub fn status(&mut self) -> PlaybackStatus {
+        self.reap_extra();
         if let Some(child) = &mut self.process {
             match child.try_wait() {
                 Ok(None) => {
@@ -429,9 +446,49 @@ impl MpvPlayer {
     }
 }
 
+/// Spawn mpv, with an error that tells a missing mpv apart.
+fn spawn_child(cmd: &mut Command) -> Result<Child> {
+    cmd.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            anyhow::anyhow!("mpv could not be started because it was not found. Is mpv installed?")
+        }
+        _ => anyhow::Error::new(e).context("mpv could not be started"),
+    })
+}
+
+/// Kill an mpv process and reap it, waiting at most a few seconds.
+fn end_process(mut child: Child) -> Result<()> {
+    // Send kill signal
+    let _ = child.kill();
+
+    // Wait with timeout (5 seconds) to prevent indefinite blocking
+    if child
+        .wait_timeout(Duration::from_secs(5))
+        .context("The running mpv could not be stopped")?
+        .is_none()
+    {
+        // Process didn't respond within timeout, force kill
+        warn!("MPV process did not respond to kill signal, forcing termination");
+        let _ = child.kill();
+        // Try waiting again briefly
+        let _ = child.wait_timeout(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
 /// Whether a command runs and exits successfully.
 fn command_succeeds(cmd: &mut Command) -> bool {
     cmd.output().is_ok_and(|output| output.status.success())
+}
+
+/// Which window a start opened: the one the app follows, or an extra one
+/// beside it that the viewer handles in mpv alone. Serialized as `"main"` or
+/// `"extra"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerWindow {
+    Main,
+    Extra,
 }
 
 /// What the frontend's playback poll learns about MPV. Serialized as
@@ -472,7 +529,7 @@ pub fn exit_failure(code: Option<i32>) -> Option<PlaybackFailure> {
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
-        let _ = self.stop();
+        let _ = self.stop_all();
     }
 }
 
@@ -611,6 +668,7 @@ mod tests {
         child.wait().unwrap();
         MpvPlayer {
             process: Some(child),
+            extra: Vec::new(),
             last_exit_failure: None,
         }
     }
@@ -618,12 +676,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stop_ends_a_running_process() {
-        // A stand-in for mpv: stop() is what the app calls on exit.
+        // A stand-in for mpv: stop() is what Stop in the app calls.
         let child = Command::new("sleep").arg("60").spawn().unwrap();
         #[cfg(target_os = "linux")]
         let proc_entry = std::path::PathBuf::from(format!("/proc/{}", child.id()));
         let mut player = MpvPlayer {
             process: Some(child),
+            extra: Vec::new(),
             last_exit_failure: None,
         };
 
@@ -641,6 +700,125 @@ mod tests {
             },
             "a stop is not a failure"
         );
+    }
+
+    /// A stand-in for an mpv window that stays open.
+    #[cfg(unix)]
+    fn open_window() -> Command {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60");
+        cmd
+    }
+
+    /// A stand-in for an mpv window the viewer closes at once.
+    #[cfg(unix)]
+    fn closed_window() -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        cmd
+    }
+
+    #[cfg(unix)]
+    fn is_running(child: &mut Child) -> bool {
+        matches!(child.try_wait(), Ok(None))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_multiple_windows_a_start_opens_beside_the_playing_window() {
+        let mut player = MpvPlayer::new();
+
+        assert_eq!(
+            player.launch(&mut open_window(), true).unwrap(),
+            PlayerWindow::Main
+        );
+        let followed = player.process.as_ref().unwrap().id();
+        assert_eq!(
+            player.launch(&mut open_window(), true).unwrap(),
+            PlayerWindow::Extra
+        );
+
+        assert_eq!(
+            player.process.as_ref().unwrap().id(),
+            followed,
+            "the first window stays the one the app follows"
+        );
+        assert!(is_running(player.process.as_mut().unwrap()));
+        assert_eq!(player.extra.len(), 1);
+        player.stop_all().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_multiple_windows_a_start_replaces_the_playing_window() {
+        let mut player = MpvPlayer::new();
+
+        player.launch(&mut open_window(), false).unwrap();
+        let replaced = player.process.as_ref().unwrap().id();
+        assert_eq!(
+            player.launch(&mut open_window(), false).unwrap(),
+            PlayerWindow::Main
+        );
+
+        assert_ne!(player.process.as_ref().unwrap().id(), replaced);
+        #[cfg(target_os = "linux")]
+        assert!(!std::path::Path::new(&format!("/proc/{replaced}")).exists());
+        assert!(player.extra.is_empty());
+        player.stop_all().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn once_the_followed_window_is_closed_the_next_start_is_followed() {
+        let mut player = MpvPlayer::new();
+        player.launch(&mut closed_window(), true).unwrap();
+        player.process.as_mut().unwrap().wait().unwrap();
+
+        assert_eq!(
+            player.launch(&mut open_window(), true).unwrap(),
+            PlayerWindow::Main
+        );
+        assert!(player.extra.is_empty());
+        player.stop_all().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_leaves_the_extra_windows_and_stop_all_ends_them() {
+        let mut player = MpvPlayer::new();
+        player.launch(&mut open_window(), true).unwrap();
+        player.launch(&mut open_window(), true).unwrap();
+        #[cfg(target_os = "linux")]
+        let extra_entry = format!("/proc/{}", player.extra[0].id());
+
+        player.stop().unwrap();
+        assert!(player.process.is_none());
+        assert!(
+            is_running(&mut player.extra[0]),
+            "Stop is about the followed window only"
+        );
+
+        player.stop_all().unwrap();
+        assert!(player.extra.is_empty());
+        // Killed and reaped, not left as a zombie
+        #[cfg(target_os = "linux")]
+        assert!(!std::path::Path::new(&extra_entry).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_status_poll_forgets_extra_windows_that_were_closed() {
+        let mut player = MpvPlayer::new();
+        player.launch(&mut open_window(), true).unwrap();
+        assert_eq!(
+            player.launch(&mut closed_window(), true).unwrap(),
+            PlayerWindow::Extra
+        );
+        player.extra[0].wait().unwrap();
+
+        assert!(player.status().playing);
+        assert!(player.extra.is_empty());
+        player.stop_all().unwrap();
     }
 
     #[cfg(unix)]
@@ -751,7 +929,10 @@ mod tests {
     fn a_missing_mpv_binary_is_reported_as_not_installed() {
         let mut player = MpvPlayer::new();
         let err = player
-            .spawn_mpv(&mut Command::new("/nonexistent/better-iptv-test/mpv"))
+            .launch(
+                &mut Command::new("/nonexistent/better-iptv-test/mpv"),
+                false,
+            )
             .unwrap_err();
         assert_eq!(
             format!("{err:#}"),

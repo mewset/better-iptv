@@ -17,7 +17,7 @@ vi.mock('../../lib/tauri', () => ({
   stopPlayback: vi.fn(),
   getPlaybackStatus: vi.fn().mockResolvedValue({ playing: false, failure: null }),
   playEpisodeWithSeason: vi.fn(),
-  playSeriesEpisodes: vi.fn().mockResolvedValue(undefined),
+  playSeriesEpisodes: vi.fn().mockResolvedValue('main'),
 }));
 
 describe('useChannelPlayback.playLocalEpisodes', () => {
@@ -70,7 +70,7 @@ const tv4: Channel = { id: 2, name: 'TV4', content_type: 'live', is_favorite: fa
 
 describe('useChannelPlayback start guard and failure toast', () => {
   beforeEach(() => {
-    vi.mocked(playChannel).mockReset().mockResolvedValue(undefined);
+    vi.mocked(playChannel).mockReset().mockResolvedValue('main');
     vi.mocked(stopPlayback).mockReset().mockResolvedValue(undefined);
     vi.mocked(getPlaybackStatus).mockResolvedValue({ playing: true, failure: null });
     resetPlaybackGuard();
@@ -116,6 +116,18 @@ describe('useChannelPlayback start guard and failure toast', () => {
     expect(stopPlayback).toHaveBeenCalledTimes(1);
     expect(usePlayerStore.getState().isPlaying).toBe(false);
     expect(usePlayerStore.getState().currentChannel).toBeNull();
+  });
+
+  it('a start in an extra window leaves the dock on the window it follows', async () => {
+    usePlayerStore.setState({ currentChannel: svt1, isPlaying: true });
+    vi.mocked(playChannel).mockResolvedValueOnce('extra');
+    const { result } = renderHook(() => useChannelPlayback());
+    await act(async () => {
+      await result.current.play(tv4);
+    });
+    expect(playChannel).toHaveBeenCalledWith(2);
+    expect(usePlayerStore.getState().currentChannel).toEqual(svt1);
+    expect(usePlayerStore.getState().isPlaying).toBe(true);
   });
 
   it('a click on the playing card stops it, also right after the start', async () => {
@@ -226,8 +238,8 @@ describe('useChannelPlayback sends ids and episodes, never stream URLs', () => {
   };
 
   beforeEach(() => {
-    vi.mocked(playChannel).mockReset().mockResolvedValue(undefined);
-    vi.mocked(playEpisodeWithSeason).mockReset().mockResolvedValue(undefined);
+    vi.mocked(playChannel).mockReset().mockResolvedValue('main');
+    vi.mocked(playEpisodeWithSeason).mockReset().mockResolvedValue('main');
     vi.mocked(getPlaybackStatus).mockResolvedValue({ playing: true, failure: null });
     resetPlaybackGuard();
     usePlayerStore.setState({ currentChannel: null, isPlaying: false, toast: null });
@@ -291,6 +303,16 @@ describe('useChannelPlayback sends ids and episodes, never stream URLs', () => {
     expect(usePlayerStore.getState().toast?.message).toBe(
       "Couldn't start Pilot: The provider did not answer."
     );
+  });
+
+  it('an episode start in an extra window leaves the dock alone', async () => {
+    vi.mocked(playEpisodeWithSeason).mockResolvedValueOnce('extra');
+    usePlayerStore.setState({ currentChannel: svt1, isPlaying: true });
+    const { result } = renderHook(() => useChannelPlayback());
+    await act(async () => {
+      await result.current.playEpisode('901', 'mkv', 'Pilot', xtream);
+    });
+    expect(usePlayerStore.getState().currentChannel).toEqual(svt1);
   });
 
   it('a season start replaces what was playing in the dock', async () => {
