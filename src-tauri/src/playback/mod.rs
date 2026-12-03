@@ -90,6 +90,8 @@ pub async fn play_episodes(
     player: SharedPlayer,
     entries: Vec<(String, String)>,
     mut settings: PlaybackSettings,
+    start: usize,
+    guide: Vec<episodes::GuideEntry>,
 ) -> Result<(), AppError> {
     for (i, (_, url)) in entries.iter().enumerate() {
         if !mpv::is_playable_url(url) {
@@ -99,7 +101,7 @@ pub async fn play_episodes(
             )));
         }
     }
-    match episodes::args(&entries, settings.start_secs) {
+    match episodes::args(&entries, settings.start_secs, start, &guide) {
         Ok(args) => {
             settings.extra_args.extend(args);
             settings.start_secs = None;
@@ -109,6 +111,11 @@ pub async fn play_episodes(
         }
         Err(e) => {
             log::warn!("The episode playlist could not be written, a plain queue plays: {e:#}");
+            if start > 0 && start < entries.len() {
+                settings
+                    .extra_args
+                    .push(format!("--playlist-start={start}"));
+            }
             let (titles, urls) = entries.into_iter().unzip();
             play_playlist(player, urls, titles, settings).await
         }

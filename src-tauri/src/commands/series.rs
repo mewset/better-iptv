@@ -52,6 +52,8 @@ pub async fn get_xtream_series_id(
     .await
 }
 
+// Each argument is a named field of the frontend's invoke payload
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn play_episode_with_season(
     state: State<'_, AppState>,
@@ -63,24 +65,35 @@ pub async fn play_episode_with_season(
     series_channel_id: Option<i64>,
     // Seconds into the first episode to start at (resuming)
     start_secs: Option<f64>,
+    // The episode played first: the whole series is queued
+    start_index: Option<usize>,
 ) -> Result<(), AppError> {
     series_domain::validate_episodes(&episodes)?;
+    let start = start_index.unwrap_or(0);
+    if start >= episodes.len() {
+        return Err(AppError::InvalidInput(
+            "The episode to start at is not queued".to_string(),
+        ));
+    }
     series_domain::validate_server_url(&server_url)?;
     series_domain::validate_credentials(&username, &password)?;
 
     let urls = series_domain::build_episode_urls(&server_url, &username, &password, &episodes);
-    let first_title = episodes[0].title.clone();
-    let first_url = urls[0].clone();
+    let first_title = episodes[start].title.clone();
+    let first_url = urls[start].clone();
 
     let title_for_settings = first_title.clone();
-    let (mut settings, series_name) = with_db(&state.pool, move |conn| {
+    let guide_ids: Vec<String> = episodes.iter().map(|e| e.id.clone()).collect();
+    let (mut settings, series_name, guide) = with_db(&state.pool, move |conn| {
         let settings = build_playback_options(conn, Some(&title_for_settings))?;
-        // The series' name heads the player's title ("Series  S2:E5  Name")
-        let name = match series_channel_id {
-            Some(id) => queries::get_channel_by_id(conn, id)?.map(|c| c.name),
-            None => None,
+        let (name, guide) = match series_channel_id {
+            Some(id) => (
+                queries::get_channel_by_id(conn, id)?.map(|c| c.name),
+                progress::guide_for(conn, id, &guide_ids)?,
+            ),
+            None => (None, Vec::new()),
         };
-        Ok((settings, name))
+        Ok((settings, name, guide))
     })
     .await?;
     settings.start_secs = start_secs;
@@ -96,9 +109,9 @@ pub async fn play_episode_with_season(
     let entries = episodes.iter().map(|e| e.title.clone()).zip(urls).collect();
 
     progress::end_session(&state).await;
-    playback::play_episodes(state.mpv_player.clone(), entries, settings).await?;
+    playback::play_episodes(state.mpv_player.clone(), entries, settings, start, guide).await?;
     if let Some(series) = series_channel_id {
-        progress::begin_session(&state, series, episode_ids);
+        progress::begin_session(&state, series, episode_ids, start);
     }
 
     *state.current_channel.write().await = Some(CurrentChannel {
@@ -142,22 +155,33 @@ pub async fn play_series_episodes(
     episode_ids: Vec<i64>,
     // Seconds into the first episode to start at (resuming)
     start_secs: Option<f64>,
+    // The episode played first: the whole series is queued
+    start_index: Option<usize>,
 ) -> Result<(), AppError> {
     if episode_ids.is_empty() {
         return Err(AppError::InvalidInput("No episodes provided".to_string()));
     }
+    let start = start_index.unwrap_or(0);
+    if start >= episode_ids.len() {
+        return Err(AppError::InvalidInput(
+            "The episode to start at is not queued".to_string(),
+        ));
+    }
 
     let ids = episode_ids.clone();
-    let (episodes, mut settings, series_name) = with_db(&state.pool, move |conn| {
+    let (episodes, mut settings, series_name, guide) = with_db(&state.pool, move |conn| {
         let rows = queries::get_series_episodes_by_ids(conn, &ids)?;
         let ordered = series_domain::order_episodes_by_ids(rows, &ids)?;
-        let settings = build_playback_options(conn, Some(&ordered[0].title))?;
-        let name = queries::get_channel_by_id(conn, ordered[0].series_channel_id)?.map(|c| c.name);
-        Ok((ordered, settings, name))
+        let first = &ordered[start];
+        let settings = build_playback_options(conn, Some(&first.title))?;
+        let name = queries::get_channel_by_id(conn, first.series_channel_id)?.map(|c| c.name);
+        let row_ids: Vec<String> = ordered.iter().map(|e| e.id.to_string()).collect();
+        let guide = progress::guide_for(conn, first.series_channel_id, &row_ids)?;
+        Ok((ordered, settings, name, guide))
     })
     .await?;
 
-    let first = &episodes[0];
+    let first = &episodes[start];
     settings.start_secs = start_secs;
     playback::add_controls(
         &mut settings,
@@ -177,13 +201,14 @@ pub async fn play_series_episodes(
         .collect();
 
     progress::end_session(&state).await;
-    playback::play_episodes(state.mpv_player.clone(), entries, settings).await?;
-    // Every queued episode belongs to the first one's series (the frontend
-    // queues one season), and progress keys them by their row id
+    playback::play_episodes(state.mpv_player.clone(), entries, settings, start, guide).await?;
+    // Every queued episode belongs to the series, and progress keys them by
+    // their row id
     progress::begin_session(
         &state,
         first.series_channel_id,
         episodes.iter().map(|e| e.id.to_string()).collect(),
+        start,
     );
 
     *state.current_channel.write().await = Some(CurrentChannel {

@@ -67,14 +67,49 @@ pub async fn end_session(state: &AppState) {
 }
 
 /// After MPV started a film or episodes: track them.
-pub fn begin_session(state: &AppState, channel_id: i64, episodes: Vec<String>) {
+/// `start`: the playlist entry played first (the whole series is queued, so
+/// the episodes before it were not watched by moving past them).
+/// Each queued episode's watch progress, in queue order, for the player's
+/// episode list (`playback::episodes::GuideEntry`)
+pub fn guide_for(
+    conn: &rusqlite::Connection,
+    channel_id: i64,
+    episode_ids: &[String],
+) -> rusqlite::Result<Vec<crate::playback::episodes::GuideEntry>> {
+    use crate::playback::episodes::GuideEntry;
+    let mut stmt = conn.prepare_cached(
+        "SELECT episode_id, position_secs, duration_secs, watched FROM watch_progress
+         WHERE channel_id = ?1 AND episode_id != ''",
+    )?;
+    let mut known = std::collections::HashMap::new();
+    let rows = stmt.query_map([channel_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            GuideEntry {
+                p: r.get(1)?,
+                d: r.get(2)?,
+                w: r.get(3)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (id, entry) = row?;
+        known.insert(id, entry);
+    }
+    Ok(episode_ids
+        .iter()
+        .map(|id| known.get(id).cloned().unwrap_or_default())
+        .collect())
+}
+
+pub fn begin_session(state: &AppState, channel_id: i64, episodes: Vec<String>, start: usize) {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     if let Ok(mut guard) = state.watching.lock() {
         *guard = Some(Session {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             channel_id,
             episodes,
-            last_playlist_pos: 0,
+            last_playlist_pos: start,
         });
     }
 }

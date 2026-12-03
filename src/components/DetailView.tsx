@@ -50,7 +50,9 @@ interface DetailViewProps {
     extension: string,
     title: string,
     remainingEpisodes?: Array<{ id: string; title: string; extension: string }>,
-    startSecs?: number
+    startSecs?: number,
+    /** The episode in `remainingEpisodes` to start at (the whole series is queued) */
+    startIndex?: number
   ) => void;
   onToggleFavorite: (channelId: number, currentValue?: boolean) => void;
   isPlaying: boolean;
@@ -370,21 +372,24 @@ export default function DetailView({
   const episodeProgress = (episode: Episode) =>
     progress.byKey.get(progressKey(channel.id, episode.id));
   // An episode left part-way picks up there
-  // The player gets this episode, then the rest of the series in viewing
-  // order (into the next seasons), each titled "S2 E5 · Name" for its title
-  // and episode list (lib/seriesQueue.ts)
-  const queueFrom = (episode: Episode): RemainingEpisode[] =>
-    currentSeries ? seriesQueueFrom(currentSeries, episode.id, shownTitle) : [];
+  // The queue the player gets: this episode, then the rest of the series in
+  // viewing order (into the next seasons; specials only when starting in
+  // them), each titled "S2 E5 · Name" for the player's episode list
+  const queueFrom = (episode: Episode): { queue: RemainingEpisode[]; start: number } =>
+    currentSeries
+      ? seriesQueueFrom(currentSeries, episode.id, shownTitle)
+      : { queue: [], start: 0 };
   const playEpisodeIn = (episodes: Episode[], index: number) => {
     const episode = episodes[index];
     if (!episode) return;
-    const queue = queueFrom(episode);
+    const { queue, start } = queueFrom(episode);
     onPlayEpisode(
       episode.id,
       episode.container_extension,
       playTitle(episode),
       queue.length > 0 ? queue : remainingFrom(episodes, index),
-      resumeSecs(episodeProgress(episode))
+      resumeSecs(episodeProgress(episode)),
+      queue.length > 0 ? start : 0
     );
   };
   const playFrom = (index: number) => playEpisodeIn(seasonEpisodes, index);

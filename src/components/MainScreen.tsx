@@ -696,7 +696,8 @@ export default function MainScreen() {
       extension: string,
       title: string,
       remainingEpisodes?: Array<{ id: string; title: string; extension: string }>,
-      startSecs?: number
+      startSecs?: number,
+      startIndex?: number
     ) => {
       if (!currentPlaylist) return;
       // The series the episodes belong to, for watch progress
@@ -714,7 +715,8 @@ export default function MainScreen() {
             currentPlaylist,
             remainingEpisodes,
             seriesChannelId,
-            startSecs
+            startSecs,
+            startIndex
           );
         } else {
           const ids = (
@@ -722,7 +724,12 @@ export default function MainScreen() {
               ? remainingEpisodes.map((ep) => ep.id)
               : [episodeId]
           ).map(Number);
-          await playLocalEpisodesAction(ids, title, startSecs);
+          await playLocalEpisodesAction(
+            ids,
+            title,
+            startSecs,
+            remainingEpisodes && remainingEpisodes.length > 0 ? startIndex : undefined
+          );
         }
       } catch (err) {
         logger.error('Failed to play episode:', err);

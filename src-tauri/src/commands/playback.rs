@@ -117,7 +117,7 @@ pub async fn play_channel(
     progress::end_session(&state).await;
     playback::play_stream(state.mpv_player.clone(), channel.url.clone(), settings).await?;
     if channel.content_type == "vod" {
-        progress::begin_session(&state, channel_id, Vec::new());
+        progress::begin_session(&state, channel_id, Vec::new(), 0);
     }
 
     *state.current_channel.write().await = Some(CurrentChannel::from_channel(&channel));

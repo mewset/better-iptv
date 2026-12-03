@@ -35,10 +35,18 @@ interface UseChannelPlaybackResult {
     playlist: Playlist,
     remainingEpisodes?: PlaylistEpisode[],
     seriesChannelId?: number,
-    startSecs?: number
+    startSecs?: number,
+    /** The episode in `remainingEpisodes` to start at */
+    startIndex?: number
   ) => Promise<void>;
   /** Play stored M3U episodes by database id, in the order given */
-  playLocalEpisodes: (episodeIds: number[], title: string, startSecs?: number) => Promise<void>;
+  playLocalEpisodes: (
+    episodeIds: number[],
+    title: string,
+    startSecs?: number,
+    /** The episode in `episodeIds` to start at */
+    startIndex?: number
+  ) => Promise<void>;
 }
 
 /** Why mpv exited by itself, after "Couldn't play X." in the toast. */
@@ -159,7 +167,8 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
       playlist: Playlist,
       remainingEpisodes?: PlaylistEpisode[],
       seriesChannelId?: number,
-      startSecs?: number
+      startSecs?: number,
+      startIndex?: number
     ) => {
       if (!playlist.url || !playlist.xtream_username || !playlist.xtream_password) {
         logger.error('Missing Xtream credentials');
@@ -177,7 +186,8 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
           playlist.xtream_password,
           season ? remainingEpisodes : [{ id: episodeId, title, extension }],
           seriesChannelId,
-          startSecs
+          startSecs,
+          season ? startIndex : undefined
         );
         setCurrentChannel(episodeChannel(title));
         setIsPlaying(true);
@@ -194,10 +204,10 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
 
   // Play stored M3U episodes (grouped at import) by database id
   const playLocalEpisodes = useCallback(
-    async (episodeIds: number[], title: string, startSecs?: number) => {
+    async (episodeIds: number[], title: string, startSecs?: number, startIndex?: number) => {
       if (!beginPlaybackStart()) return;
       try {
-        await playSeriesEpisodes(episodeIds, startSecs);
+        await playSeriesEpisodes(episodeIds, startSecs, startIndex);
         setCurrentChannel(episodeChannel(title));
         setIsPlaying(true);
       } catch (err) {

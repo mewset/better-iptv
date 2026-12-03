@@ -17,6 +17,8 @@ A simple overview of new features and improvements.
 
 ### Improvements
 
+- The player's episode list shows every season with a season picker, earlier episodes included, and each episode's progress; choosing one resumes it
+- Long lists in the player (many subtitle languages) scroll instead of running off the screen
 - Search results are now split into Movies, Series and Live TV, and a movie or series in the results opens its page
 - Series episodes now show when they aired
 
