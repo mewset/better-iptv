@@ -91,11 +91,21 @@ pub async fn play_episode_with_season(
                 queries::get_channel_by_id(conn, id)?.map(|c| c.name),
                 progress::guide_for(conn, id, &guide_ids)?,
             ),
-            None => (None, Vec::new()),
+            None => (None, vec![Default::default(); guide_ids.len()]),
         };
         Ok((settings, name, guide))
     })
     .await?;
+    // Each episode's length, air date and plot, for the player's episode list
+    let guide: Vec<_> = guide
+        .into_iter()
+        .zip(&episodes)
+        .map(|(mut entry, e)| {
+            entry.a = playback::episodes::guide_text(e.about.as_deref(), 80);
+            entry.t = playback::episodes::guide_text(e.plot.as_deref(), 600);
+            entry
+        })
+        .collect();
     settings.start_secs = start_secs;
     playback::add_controls(
         &mut settings,

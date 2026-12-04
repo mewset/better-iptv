@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { queueFrom } from '../../lib/seriesQueue';
+import { providerDetails, queueFrom } from '../../lib/seriesQueue';
 import type { Episode, SeriesInfo } from '../../types';
 
 function ep(id: string, num: number): Episode {
@@ -40,5 +40,27 @@ describe('queueFrom', () => {
     expect(queue).toHaveLength(400);
     expect(queue[start].id).toBe('e450');
     expect(queue[queue.length - 1].id).toBe('e500');
+  });
+
+  it("carries each episode's length, air date and plot for the player's list", () => {
+    const withInfo: SeriesInfo = {
+      info: { name: 'Show' },
+      seasons: [],
+      episodes: {
+        '1': [
+          {
+            ...ep('11', 1),
+            info: { duration: '00:52:10', releaseDate: '2024-10-18', plot: '  A bid.  ' },
+          },
+          ep('12', 2),
+        ],
+      },
+    };
+    const { queue } = queueFrom(withInfo, '11', (e) => e.id);
+    expect(queue[0].about).toMatch(/^52 min · /);
+    expect(queue[0].plot).toBe('A bid.');
+    // Nothing known: no fields
+    expect(queue[1]).toEqual({ id: '12', title: 'S1 E2 · 12', extension: 'mkv' });
+    expect(providerDetails(ep('9', 9))).toEqual({ runtime: null, aired: null, plot: null });
   });
 });
