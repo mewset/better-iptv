@@ -27,7 +27,7 @@ import { ColorBars } from './ColorBars';
 import { logger } from '../lib/logger';
 import { errorText } from '../lib/errorText';
 import { useProgressStore } from '../stores/progress-store';
-import { queueFrom as seriesQueueFrom } from '../lib/seriesQueue';
+import { providerDetails, queueFrom as seriesQueueFrom } from '../lib/seriesQueue';
 import {
   finaleOf,
   formatPosition,
@@ -375,9 +375,22 @@ export default function DetailView({
   // The queue the player gets: this episode, then the rest of the series in
   // viewing order (into the next seasons; specials only when starting in
   // them), each titled "S2 E5 · Name" for the player's episode list
+  // The player's episode list shows each episode's length, air date and
+  // plot: the provider's, else TMDB's for the seasons already looked up
+  const queueDetails = (episode: Episode) => {
+    const own = providerDetails(episode);
+    const tmdb = tmdbEpisodes
+      .get(String(episode.season))
+      ?.find((t) => t.episode === episode.episode_num);
+    return {
+      runtime: own.runtime ?? (tmdb?.runtime_minutes ? `${tmdb.runtime_minutes} min` : null),
+      aired: airDateLabel(tmdb?.air_date) ?? own.aired,
+      plot: own.plot ?? tmdb?.overview ?? null,
+    };
+  };
   const queueFrom = (episode: Episode): { queue: RemainingEpisode[]; start: number } =>
     currentSeries
-      ? seriesQueueFrom(currentSeries, episode.id, shownTitle)
+      ? seriesQueueFrom(currentSeries, episode.id, shownTitle, queueDetails)
       : { queue: [], start: 0 };
   const playEpisodeIn = (episodes: Episode[], index: number) => {
     const episode = episodes[index];

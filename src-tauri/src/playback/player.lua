@@ -51,10 +51,18 @@ local overlay = mp.create_osd_overlay('ass-events')
 local w, h, s = 0, 0, 1 -- osd size and scale (1 at 1080p)
 
 -- One ASS event: position, colour, alpha (00 opaque .. FF clear), then body
+-- While set, everything drawn is cut to this box (x1, y1, x2, y2), and
+-- hit targets with it: a list that scrolls by pixels
+local clip_box = nil
+local function clip_tag()
+  if not clip_box then return '' end
+  return string.format('\\clip(%d,%d,%d,%d)', clip_box[1], clip_box[2], clip_box[3], clip_box[4])
+end
+
 local function event(ass, x, y, colour, alpha, body, an)
   ass:new_event()
-  ass:append(string.format('{\\an%d\\pos(%.1f,%.1f)\\bord0\\shad0\\1c&H%s&\\1a&H%s&}',
-    an or 7, x, y, colour, alpha or '00'))
+  ass:append(string.format('{\\an%d\\pos(%.1f,%.1f)\\bord0\\shad0\\1c&H%s&\\1a&H%s&%s}',
+    an or 7, x, y, colour, alpha or '00', clip_tag()))
   ass:append(body)
 end
 
@@ -66,7 +74,7 @@ end
 
 local function rounded(ass, x, y, rw, rh, r, colour, alpha)
   ass:new_event()
-  ass:append(string.format('{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%s&}', colour, alpha or '00'))
+  ass:append(string.format('{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%s&%s}', colour, alpha or '00', clip_tag()))
   ass:draw_start()
   ass:round_rect_cw(x, y, x + rw, y + rh, r)
   ass:draw_stop()
@@ -74,6 +82,26 @@ end
 
 local function circle(ass, cx, cy, r, colour, alpha)
   rounded(ass, cx - r, cy - r, 2 * r, 2 * r, r, colour, alpha)
+end
+
+-- Part of a ring, `frac` of the way round clockwise from 12 o'clock, between
+-- radii `ri` and `ro`: one shape of short straight sides (ASS has no arcs)
+local function ring_arc(ass, cx, cy, ro, ri, frac, colour)
+  frac = math.min(1, frac or 0)
+  if frac <= 0 then return end
+  local steps = math.max(2, math.ceil(72 * frac))
+  local pts = {}
+  for k = 0, steps do
+    local a = 2 * math.pi * frac * k / steps
+    table.insert(pts, string.format('%.1f %.1f', cx + ro * math.sin(a), cy - ro * math.cos(a)))
+  end
+  for k = steps, 0, -1 do
+    local a = 2 * math.pi * frac * k / steps
+    table.insert(pts, string.format('%.1f %.1f', cx + ri * math.sin(a), cy - ri * math.cos(a)))
+  end
+  ass:new_event()
+  ass:append(string.format('{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H00&%s\\p1}m %s l %s{\\p0}',
+    colour, clip_tag(), pts[1], table.concat(pts, ' ', 2)))
 end
 
 local function text(ass, x, y, str, size, colour, an, bold, alpha)
@@ -107,6 +135,7 @@ local ICONS = {
   close = 'm 3 5 l 5 3 l 12 10 l 19 3 l 21 5 l 14 12 l 21 19 l 19 21 l 12 14 l 5 21 l 3 19 l 10 12',
   check = 'm 3 12 l 5 10 l 9 14 l 19 4 l 21 6 l 9 18',
   chevron = 'm 5 8 l 7 6 l 12 11 l 17 6 l 19 8 l 12 15',
+  chevron_up = 'm 5 16 l 7 18 l 12 13 l 17 18 l 19 16 l 12 9',
 }
 
 -- A gear: eight teeth round a ring, the hole wound the other way so it stays open
@@ -169,6 +198,12 @@ end
 
 -- An area the mouse can click; returns whether it is hovered
 local function target(id, x, y, rw, rh, fn)
+  if clip_box then
+    local x2, y2 = math.min(x + rw, clip_box[3]), math.min(y + rh, clip_box[4])
+    x, y = math.max(x, clip_box[1]), math.max(y, clip_box[2])
+    rw, rh = x2 - x, y2 - y
+    if rw <= 0 or rh <= 0 then return false end
+  end
   table.insert(targets, { x = x, y = y, w = rw, h = rh, fn = fn, id = id })
   return inside(x, y, rw, rh)
 end
@@ -470,6 +505,8 @@ local programme = ''
 local function draw_title(ass, x, cy)
   local title = prop('media-title', '')
   local se, name = split_title(title)
+  -- "S1:E7  Episode 7" says it twice: a provider's bare "Episode N" goes
+  if se and name and name == ('Episode ' .. (se:match('E(%d+)$') or '')) then name = '' end
   if opts.live then
     rounded(ass, x, cy - 16 * s, 70 * s, 32 * s, 4 * s, ACCENT)
     text(ass, x + 35 * s, cy, 'LIVE', 20 * s, ON_ACCENT, 5, true)
@@ -482,24 +519,70 @@ local function draw_title(ass, x, cy)
     end
     return
   end
+  -- Films and episodes: centred in the bar; a long name is shortened so it
+  -- stays clear of the buttons either side
+  local cx = w / 2
+  local function short(str, n)
+    if #str <= n then return str end
+    return str:sub(1, n - 1):gsub('[\128-\191]*$', ''):gsub('%s+$', '') .. '…'
+  end
   if se and opts.series ~= '' then
     -- "Series  S2:E5  Name": the series bold, the rest lighter
     local ass_text = string.format('{\\fn%s\\fs%d\\b1\\1c&H%s&}%s{\\b0\\1c&H%s&}   %s   %s', opts.font, 32 * s,
-      WHITE, opts.series, GREY, se, name)
-    event(ass, x, cy, WHITE, '00', ass_text, 4)
+      WHITE, esc(short(opts.series, 32)), GREY, se, esc(short(name, 40)))
+    event(ass, cx, cy, WHITE, '00', ass_text, 5)
   elseif se then
-    event(ass, x, cy, WHITE, '00', string.format('{\\fn%s\\fs%d\\b1}%s{\\b0\\1c&H%s&}   %s', opts.font,
-      32 * s, se, GREY, name), 4)
+    event(ass, cx, cy, WHITE, '00', string.format('{\\fn%s\\fs%d\\b1}%s{\\b0\\1c&H%s&}   %s', opts.font,
+      32 * s, se, GREY, esc(short(name, 48))), 5)
   else
-    text(ass, x, cy, title, 32 * s, WHITE, 4, true)
+    text(ass, cx, cy, short(title, 60), 32 * s, WHITE, 5, true)
   end
 end
 
+-- Language names for the codes files carry (ISO 639-1, and 639-2 in both
+-- its forms); anything else shows its code
+local LANGUAGES = {}
+for _, row in ipairs({
+  { 'English', 'en', 'eng' }, { 'German', 'de', 'deu', 'ger' }, { 'French', 'fr', 'fra', 'fre' },
+  { 'Spanish', 'es', 'spa' }, { 'Italian', 'it', 'ita' }, { 'Portuguese', 'pt', 'por' },
+  { 'Dutch', 'nl', 'nld', 'dut' }, { 'Swedish', 'sv', 'swe' }, { 'Danish', 'da', 'dan' },
+  { 'Norwegian', 'no', 'nor', 'nb', 'nob', 'nn', 'nno' }, { 'Finnish', 'fi', 'fin' },
+  { 'Icelandic', 'is', 'isl', 'ice' }, { 'Polish', 'pl', 'pol' }, { 'Czech', 'cs', 'ces', 'cze' },
+  { 'Slovak', 'sk', 'slk', 'slo' }, { 'Hungarian', 'hu', 'hun' }, { 'Romanian', 'ro', 'ron', 'rum' },
+  { 'Bulgarian', 'bg', 'bul' }, { 'Greek', 'el', 'ell', 'gre' }, { 'Turkish', 'tr', 'tur' },
+  { 'Russian', 'ru', 'rus' }, { 'Ukrainian', 'uk', 'ukr' }, { 'Serbian', 'sr', 'srp' },
+  { 'Croatian', 'hr', 'hrv' }, { 'Slovenian', 'sl', 'slv' }, { 'Bosnian', 'bs', 'bos' },
+  { 'Albanian', 'sq', 'sqi', 'alb' }, { 'Lithuanian', 'lt', 'lit' }, { 'Latvian', 'lv', 'lav' },
+  { 'Estonian', 'et', 'est' }, { 'Irish', 'ga', 'gle' }, { 'Welsh', 'cy', 'cym', 'wel' },
+  { 'Arabic', 'ar', 'ara' }, { 'Hebrew', 'he', 'heb' }, { 'Persian', 'fa', 'fas', 'per' },
+  { 'Hindi', 'hi', 'hin' }, { 'Urdu', 'ur', 'urd' }, { 'Bengali', 'bn', 'ben' },
+  { 'Tamil', 'ta', 'tam' }, { 'Telugu', 'te', 'tel' }, { 'Punjabi', 'pa', 'pan' },
+  { 'Chinese', 'zh', 'zho', 'chi' }, { 'Japanese', 'ja', 'jpn' }, { 'Korean', 'ko', 'kor' },
+  { 'Thai', 'th', 'tha' }, { 'Vietnamese', 'vi', 'vie' }, { 'Indonesian', 'id', 'ind' },
+  { 'Malay', 'ms', 'msa', 'may' }, { 'Filipino', 'tl', 'tgl', 'fil' }, { 'Catalan', 'ca', 'cat' },
+  { 'Basque', 'eu', 'eus', 'baq' }, { 'Galician', 'gl', 'glg' }, { 'Latin', 'la', 'lat' },
+}) do
+  for k = 2, #row do LANGUAGES[row[k]] = row[1] end
+end
+
+local function language_name(code)
+  if not code or code == '' then return nil end
+  local key = code:lower()
+  return LANGUAGES[key] or LANGUAGES[key:match('^(%a+)[-_]') or ''] or code:upper()
+end
+
+-- "English", or "English · Commentary" when the track has a title of its own
 local function track_label(t)
   local parts = {}
-  local lang = t.lang and t.lang:upper() or nil
-  if t.title and t.title ~= '' then table.insert(parts, t.title) end
-  if lang and (not t.title or not t.title:upper():find(lang, 1, true)) then table.insert(parts, lang) end
+  local title = t.title and t.title:gsub('^%s+', ''):gsub('%s+$', '') or ''
+  -- Some files put the language only in the title ("EN")
+  local name = language_name(t.lang) or LANGUAGES[title:lower()]
+  if name then table.insert(parts, name) end
+  local plain = title:lower()
+  if title ~= '' and plain ~= (t.lang or ''):lower() and plain ~= (name or ''):lower()
+    and LANGUAGES[plain] ~= name then
+    table.insert(parts, title)
+  end
   if #parts == 0 then table.insert(parts, (t.type == 'sub' and 'Subtitles ' or 'Track ') .. t.id) end
   return table.concat(parts, ' · ')
 end
@@ -587,20 +670,35 @@ local function quality_label(t)
   return table.concat(parts, ' · ')
 end
 
+-- Tracks picked in the menus, to be found again by language in the next
+-- episode: mpv keeps a pick as the track's number, and the next file may
+-- number its languages differently (German first in one, English in another)
+local by_language = {}
+mp.register_event('start-file', function()
+  for property in pairs(by_language) do mp.set_property(property, 'auto') end
+end)
+
 local function draw_tracks_panel(ass, anchor_x, anchor_hovered)
-  local choose = function(property, id) return function() mp.set_property(property, tostring(id)) end end
+  -- The choice holds for the episodes after this one too: each new file
+  -- picks its tracks afresh, by language, so the language is kept as well
   local sid = prop('sid', false)
-  local audio = {}
-  local subs = { { id = 'sid-no', label = 'Off', selected = sid == false or sid == 'no', fn = choose('sid', 'no') } }
+  local subs = { { id = 'sid-no', label = 'Off', selected = sid == false or sid == 'no', fn = function()
+    mp.set_property('sid', 'no')
+    mp.set_property('slang', '')
+  end } }
   for _, t in ipairs(prop('track-list', {})) do
-    if t.type == 'audio' then
-      table.insert(audio, { id = 'aid-' .. t.id, label = track_label(t), selected = t.selected, fn = choose('aid', t.id) })
-    elseif t.type == 'sub' then
-      table.insert(subs, { id = 'sid-' .. t.id, label = track_label(t), selected = t.selected, fn = choose('sid', t.id) })
+    if t.type == 'sub' then
+      table.insert(subs, { id = 'sid-' .. t.id, label = track_label(t), selected = t.selected, fn = function()
+        mp.set_property('sid', tostring(t.id))
+        if t.lang and t.lang ~= '' then
+          mp.set_property('slang', t.lang)
+          by_language.sid = true
+        end
+      end })
     end
   end
   draw_columns_panel(ass, anchor_x, anchor_hovered,
-    { { 'Audio', audio }, { 'Subtitles', subs }, { 'Subtitle size', subtitle_sizes() } }, 300)
+    { { 'Subtitles', subs }, { 'Subtitle size', subtitle_sizes() } }, 300)
 end
 
 -- The gear: playback speed, how the picture fills the window, and the
@@ -631,7 +729,25 @@ local function draw_settings_panel(ass, anchor_x, anchor_hovered)
       mp.set_property_number('panscan', 0); mp.set_property_bool('keepaspect', false)
     end },
   }
-  local cols = { { 'Speed', speeds }, { 'Picture', picture } }
+  -- The audio language, here rather than with the subtitles
+  local audio = {}
+  for _, t in ipairs(prop('track-list', {})) do
+    if t.type == 'audio' then
+      table.insert(audio, { id = 'aid-' .. t.id, label = track_label(t), selected = t.selected,
+        fn = function()
+          mp.set_property('aid', tostring(t.id))
+          -- Kept for the episodes after this one (see the subtitles)
+          if t.lang and t.lang ~= '' then
+            mp.set_property('alang', t.lang)
+            by_language.aid = true
+          end
+        end })
+    end
+  end
+  local cols = {}
+  if #audio > 0 then table.insert(cols, { 'Audio', audio }) end
+  table.insert(cols, { 'Speed', speeds })
+  table.insert(cols, { 'Picture', picture })
   local qualities = {}
   for _, t in ipairs(prop('track-list', {})) do
     if t.type == 'video' and not t.image and not t.albumart then
@@ -648,7 +764,7 @@ local function draw_settings_panel(ass, anchor_x, anchor_hovered)
     table.sort(qualities, function(a, b) return a.h > b.h end)
     table.insert(cols, { 'Quality', qualities })
   end
-  draw_columns_panel(ass, anchor_x, anchor_hovered, cols, 260)
+  draw_columns_panel(ass, anchor_x, anchor_hovered, cols, 290)
 end
 
 -- The series' episodes, as Netflix lists them: a season picker, then the
@@ -738,13 +854,53 @@ mp.register_event('file-loaded', function()
 end)
 
 local episodes_season = nil -- the season shown, while the panel is open
-local season_menu = false
+local episodes_pos = nil -- the playing entry when the list last drew
+local season_menu = false      -- the season list, when the tabs don't fit
+local open_episode = nil       -- the playlist entry whose details are open
 
+local DIM = bgr('7D7D7D')
+local SOFT = bgr('BDBDBD')
+local ROW_HOVER = bgr('2E2E2E')
+local ROW_PLAYING = bgr('111111')
+
+-- Provider text in lines of at most `chars` characters (libass wraps only
+-- at the window's edge), and at most `max` lines, the last one ending "…"
+local function wrap(str, chars, max)
+  local lines, line = {}, ''
+  for word in str:gmatch('%S+') do
+    if line == '' then
+      line = word
+    elseif #line + 1 + #word <= chars then
+      line = line .. ' ' .. word
+    else
+      table.insert(lines, line)
+      line = word
+    end
+  end
+  if line ~= '' then table.insert(lines, line) end
+  if #lines > max then
+    lines = { (table.unpack or unpack)(lines, 1, max) }
+    lines[max] = lines[max]:gsub('%s*%S*$', '') .. '…'
+  end
+  return lines
+end
+
+-- The episode list: season tabs, then the season's episodes, each with its
+-- state (watched, playing, not started); a click opens an episode's details
+-- (length and air date, plot, and a Play button), one at a time.
 local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
+  -- Drawn a quarter larger than its sizes say, so its titles match the other
+  -- panels' items (28 at the player's scale) and its smallest text (the
+  -- plot, 21 here) is just under them. Like everything in the player it
+  -- follows the window's size; no wider than the window allows
+  local base = s
+  local s = math.min(s * 1.25, (w - 60 * base) / 640)
   local count = playlist_count()
   local pos = playlist_pos()
+  local g = load_guide()
   -- The playlist, grouped by season
   local seasons, by_season, current_season = {}, {}, nil
+  local generic = true
   for idx = 0, count - 1 do
     local season, number, name = parse_episode(prop('playlist/' .. idx .. '/title', '') or '')
     season = season or 0
@@ -752,115 +908,286 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
       by_season[season] = {}
       table.insert(seasons, season)
     end
-    table.insert(by_season[season], { idx = idx, number = number, name = name })
+    local info = g[idx + 1] or {}
+    table.insert(by_season[season], {
+      idx = idx, number = number, name = name,
+      about = type(info.a) == 'string' and info.a or nil,
+      plot = type(info.t) == 'string' and info.t or nil,
+    })
+    if name ~= ('Episode ' .. tostring(number)) then generic = false end
     if idx == pos then current_season = season end
   end
   if #seasons == 0 then return end
-  if not episodes_season or not by_season[episodes_season] then
+  -- Opened, or the next episode started: show the playing one, open
+  if not episodes_season or not by_season[episodes_season] or episodes_pos ~= pos then
+    if episodes_pos ~= nil and episodes_pos ~= pos then col_offset = {} end
     episodes_season = current_season or seasons[1]
+    open_episode = pos
+    episodes_pos = pos
   end
   local list = by_season[episodes_season]
 
-  local row, head = 96 * s, 100 * s
-  local fit = math.max(2, math.floor((h - 120 * s - head - 30 * s - 40 * s) / row))
-  local shown = math.min(#list, fit)
-  local pw, ph = 760 * s, head + shown * row + 20 * s
-  local px = math.min(w - pw - 20 * s, anchor_x - pw / 2)
-  local py = h - 120 * s - ph
-  if not anchor_hovered and not inside(px, py, pw, ph + 40 * s) then
-    panel = nil
-    episodes_season = nil
-    season_menu = false
-    col_offset = {}
-    return
-  end
-  rounded(ass, px, py, pw, ph, 6 * s, PANEL)
-  local series = opts.series ~= '' and opts.series or 'Episodes'
-  text(ass, px + 34 * s, py + head / 2, series, 36 * s, WHITE, 4, true)
+  local pw = 640 * s
+  local head = 118 * s
+  local text_x = generic and 100 * s or 126 * s
+  local text_w = pw - text_x - 90 * s
+  local chars = math.floor(text_w / (21 * s * 0.36))
+  -- The room for rows: below the close button at the top (base scale: it
+  -- sits within 150 of the top), above the controls
+  local avail = h - 120 * base - 150 * base - head - 20 * s
+  -- An open episode always fits whole: its plot is cut to the lines that fit
+  local SUB_H, ABOUT_H, LINE_H, PLAY_H = 25 * s, 23 * s, 27 * s, 36 * s
+  local max_lines = math.floor((avail - 56 * s - SUB_H - ABOUT_H - PLAY_H - 12 * s) / LINE_H)
+  max_lines = math.max(1, math.min(6, max_lines))
 
-  -- The season picker (only with more than one season)
-  local menu_x, menu_y, menu_w = px + pw - 300 * s, py + 22 * s, 266 * s
-  if #seasons > 1 then
-    local label = episodes_season == 0 and 'Specials' or ('Season ' .. episodes_season)
-    local hovered = target('season-menu', menu_x, menu_y, menu_w, 56 * s, function()
-      season_menu = not season_menu
-      render()
-    end)
-    rounded(ass, menu_x, menu_y, menu_w, 56 * s, 4 * s, hovered and '505050' or '3A3A3A')
-    text(ass, menu_x + 24 * s, menu_y + 28 * s, label, 28 * s, WHITE, 4, true)
-    icon(ass, menu_x + menu_w - 46 * s, menu_y + 16 * s, 24 * s, ICONS.chevron, WHITE)
+  -- Each episode's state, and its row's height (taller when open)
+  local watched_count = 0
+  for _, ep in ipairs(list) do
+    ep.current = ep.idx == pos
+    ep.watched, ep.frac, ep.left = episode_progress(ep.idx, ep.current)
+    if ep.watched and not ep.current then watched_count = watched_count + 1 end
+    ep.open = ep.idx == open_episode
+    ep.lines = (ep.open and ep.plot) and wrap(ep.plot, chars, max_lines) or {}
+    local hgt = 56 * s
+    if ep.current or ep.open then hgt = hgt + SUB_H end
+    if ep.open then
+      if ep.about then hgt = hgt + ABOUT_H end
+      hgt = hgt + #ep.lines * LINE_H + (#ep.lines > 0 and 4 * s or 0)
+      if not ep.current then hgt = hgt + PLAY_H end
+      hgt = hgt + 8 * s
+    end
+    ep.h = hgt
   end
 
-  -- The season's episodes, scrolled to the one playing when it opens
+  -- The list scrolls by pixels in a fixed window: as tall as the season,
+  -- up to the room there is; rows past its edges are cut off there
+  local tops, content = {}, 0
+  for i, ep in ipairs(list) do
+    tops[i] = content
+    content = content + ep.h
+  end
+  local view_h = math.min(content, avail)
+  local STEP = 48 * s
+  local max_off = math.max(0, (content - view_h) / STEP)
   local key = 'episodes-' .. episodes_season
-  local max_off = math.max(0, #list - shown)
   local off = col_offset[key]
   if off == nil then
+    -- The open (or playing) episode whole, with the one above it when both fit
     off = 0
     for i, ep in ipairs(list) do
-      if ep.idx == pos and i > shown then off = i - math.ceil(shown / 2) end
+      if ep.open or ep.current then
+        local top = tops[i]
+        if i > 1 and ep.h + list[i - 1].h <= view_h then top = tops[i - 1] end
+        off = top / STEP
+        break
+      end
     end
   end
   off = math.max(0, math.min(off, max_off))
   col_offset[key] = off
-  for i = off + 1, math.min(#list, off + shown) do
-    local ep = list[i]
-    local ry = py + head + (i - off - 1) * row
-    local current = ep.idx == pos
-    local hovered = not season_menu and target('episode-' .. ep.idx, px + 10 * s, ry, pw - 20 * s, row, function()
-      choose_episode(ep.idx)
-    end)
-    if current or hovered then
-      rounded(ass, px + 10 * s, ry + 4 * s, pw - 20 * s, row - 8 * s, 4 * s, '000000', current and '50' or '80')
-    end
-    local watched, frac, left = episode_progress(ep.idx, current)
-    local lit = current or hovered
-    -- Number, title, and the progress bar under the title
-    text(ass, px + 74 * s, ry + row / 2, tostring(ep.number or i), 40 * s, lit and WHITE or GREY, 6, false)
-    local title_x = px + 108 * s
-    text(ass, title_x, ry + 36 * s, ep.name, 30 * s, lit and WHITE or GREY, 4, current)
-    if watched or frac > 0 then
-      local bw = 380 * s
-      rect(ass, title_x, ry + 64 * s, bw, 6 * s, TRACK)
-      rect(ass, title_x, ry + 64 * s, bw * math.min(1, frac), 6 * s, watched and BUFFERED or ACCENT)
-    end
-    -- On the right: playing, watched, or time left
-    local rx = px + pw - 40 * s
-    if current then
-      text(ass, rx, ry + row / 2, 'Playing', 24 * s, ACCENT, 6, true)
-    elseif watched then
-      icon(ass, rx - 30 * s, ry + row / 2 - 15 * s, 30 * s, ICONS.check, GREY)
-    elseif frac > 0 and left > 60 then
-      text(ass, rx, ry + row / 2, math.floor(left / 60 + 0.5) .. ' min left', 24 * s, GREY, 6, false)
-    end
+  local scroll_px = off * STEP
+  local rows_h = view_h
+
+  local ph = head + rows_h + 20 * s
+  local px = math.min(w - pw - 30 * base, anchor_x - pw / 2)
+  local py = h - 120 * base - ph
+  if not anchor_hovered and not inside(px, py, pw, ph + 40 * s) then
+    panel = nil
+    episodes_season = nil
+    episodes_pos = nil
+    season_menu = false
+    open_episode = nil
+    col_offset = {}
+    return
   end
-  if max_off > 0 then
-    table.insert(scroll_regions, { x = px, y = py + head, w = pw, h = ph - head, key = key, max = max_off })
-    if off > 0 then text(ass, px + pw / 2, py + head - 6 * s, '▲ ' .. off .. ' more', 22 * s, GREY, 2, false) end
-    local below = #list - off - shown
-    if below > 0 then text(ass, px + pw / 2, py + ph - 6 * s, '▼ ' .. below .. ' more', 22 * s, GREY, 2, false) end
+  rounded(ass, px, py, pw, ph, 8 * s, PANEL)
+
+  -- Header: the series, how far through the season, and a strip of it
+  local series = opts.series ~= '' and opts.series or 'Episodes'
+  text(ass, px + 28 * s, py + 36 * s, series, 30 * s, WHITE, 4, true)
+  local summary = watched_count .. ' of ' .. #list .. ' watched'
+  text(ass, px + pw - 28 * s, py + 28 * s, summary, 19 * s, GREY, 6, false)
+  local segs = math.min(#list, 24)
+  local sw, sg = 22 * s, 4 * s
+  local sx = px + pw - 28 * s - segs * (sw + sg) + sg
+  for k = 1, segs do
+    local ep = list[k]
+    local x = sx + (k - 1) * (sw + sg)
+    rect(ass, x, py + 46 * s, sw, 5 * s, ep.watched and not ep.current and BUFFERED or TRACK)
+    if ep.current then rect(ass, x, py + 46 * s, sw * math.min(1, ep.frac), 5 * s, ACCENT) end
   end
 
-  -- The season list over the episodes, under its button
-  if season_menu and #seasons > 1 then
-    local item = 60 * s
-    local mh = math.min(#seasons, 8) * item + 16 * s
-    local my = menu_y + 64 * s
-    rounded(ass, menu_x, my, menu_w, mh, 4 * s, '1E1E1E')
-    for k = 1, math.min(#seasons, 8) do
-      local season = seasons[k]
-      local iy = my + 8 * s + (k - 1) * item
+  -- Season tabs (with their episode counts), or a list when they don't fit
+  local ty = py + 82 * s
+  local function label_of(season, short)
+    if season == 0 then return short and 'Sp' or 'Specials' end
+    return (short and 'S' or 'Season ') .. season
+  end
+  local function tabs_width(short)
+    local total = 0
+    for _, season in ipairs(seasons) do
+      total = total + (#label_of(season, short) + #tostring(#by_season[season]) + 1) * 21 * s * 0.44 + 34 * s
+    end
+    return total
+  end
+  local short = tabs_width(false) > pw - 56 * s
+  if #seasons > 1 and (not short or tabs_width(true) <= pw - 56 * s) then
+    local tx = px + 28 * s
+    for _, season in ipairs(seasons) do
+      local label = label_of(season, short)
       local chosen = season == episodes_season
-      local hovered = target('season-' .. season, menu_x, iy, menu_w, item, function()
+      local lw = #label * 21 * s * (chosen and 0.44 or 0.42)
+      local cw = #tostring(#by_season[season]) * 17 * s * 0.55
+      local hovered = target('season-' .. season, tx - 6 * s, ty - 22 * s, lw + cw + 20 * s, 44 * s, function()
         episodes_season = season
-        season_menu = false
+        open_episode = nil
         col_offset['episodes-' .. season] = nil
         render()
       end)
-      if hovered then rect(ass, menu_x, iy, menu_w, item, '505050', '40') end
-      local label = season == 0 and 'Specials' or ('Season ' .. season)
-      text(ass, menu_x + 24 * s, iy + item / 2, label, 28 * s, (chosen or hovered) and WHITE or GREY, 4, chosen)
-      text(ass, menu_x + menu_w - 20 * s, iy + item / 2, #by_season[season] .. ' ep', 22 * s, GREY, 6, false)
+      text(ass, tx, ty, label, 21 * s, (chosen or hovered) and WHITE or GREY, 4, chosen)
+      text(ass, tx + lw + 6 * s, ty + 1 * s, tostring(#by_season[season]), 17 * s, DIM, 4, false)
+      if chosen then rounded(ass, tx, ty + 20 * s, lw + cw + 6 * s, 4 * s, 2 * s, ACCENT) end
+      tx = tx + lw + cw + 34 * s
+    end
+  elseif #seasons > 1 then
+    -- Too many seasons for tabs: a button and a list
+    local mx, my, mw = px + 28 * s, ty - 22 * s, 240 * s
+    local hovered = target('season-menu', mx, my, mw, 44 * s, function()
+      season_menu = not season_menu
+      render()
+    end)
+    rounded(ass, mx, my, mw, 44 * s, 4 * s, hovered and '505050' or '3A3A3A')
+    text(ass, mx + 18 * s, ty, label_of(episodes_season, false), 21 * s, WHITE, 4, true)
+    icon(ass, mx + mw - 36 * s, ty - 10 * s, 20 * s, ICONS.chevron, WHITE)
+  end
+  rect(ass, px + 28 * s, py + head - 12 * s, pw - 56 * s, 1, '333333')
+
+  -- The rows, cut to the window
+  local vy = py + head
+  clip_box = { math.floor(px), math.floor(vy), math.ceil(px + pw), math.ceil(vy + view_h) }
+  for i, ep in ipairs(list) do
+    local ry = vy + tops[i] - scroll_px
+    if ry + ep.h > vy and ry < vy + view_h then
+    local rx, rw = px, pw
+    local hovered = not season_menu and target('episode-' .. ep.idx, rx, ry, rw, ep.h, function()
+      open_episode = (open_episode == ep.idx) and -1 or ep.idx
+      render()
+    end)
+    -- The playing row is marked by its darker background; how far through
+    -- each episode is shows in its status icon's ring
+    if ep.current then
+      rect(ass, rx, ry, rw, ep.h, ROW_PLAYING)
+    elseif hovered then
+      rect(ass, rx, ry, rw, ep.h, ROW_HOVER)
+    end
+    local bg = ep.current and ROW_PLAYING or (hovered and ROW_HOVER or PANEL)
+    -- State: amber play in a ring filling with the time watched (playing),
+    -- a tick (watched), a grey ring filling the same way (part-watched), an
+    -- empty grey ring (not started)
+    local ix, iy = px + 46 * s, ry + 28 * s
+    if ep.current then
+      circle(ass, ix, iy, 22 * s, '3A3A3A')
+      circle(ass, ix, iy, 19 * s, bg)
+      ring_arc(ass, ix, iy, 22 * s, 19 * s, ep.frac, ACCENT)
+      circle(ass, ix, iy, 16 * s, ACCENT)
+      icon(ass, ix - 8 * s, iy - 9 * s, 18 * s, ICONS.play, ON_ACCENT)
+    elseif ep.watched then
+      circle(ass, ix, iy, 15 * s, ROW_HOVER)
+      icon(ass, ix - 9 * s, iy - 9 * s, 18 * s, ICONS.check, DIM)
+    elseif ep.frac > 0 then
+      circle(ass, ix, iy, 15 * s, '4A4A4A')
+      circle(ass, ix, iy, 11.6 * s, bg)
+      ring_arc(ass, ix, iy, 15 * s, 11.6 * s, ep.frac, ACCENT)
+    else
+      circle(ass, ix, iy, 15 * s, '4A4A4A')
+      circle(ass, ix, iy, 12 * s, bg)
+    end
+    local dim = ep.watched and not ep.current
+    if not generic then
+      text(ass, px + 114 * s, iy, tostring(ep.number or i), 22 * s, dim and bgr('555555') or bgr('777777'), 6, true)
+    end
+    local tx = px + text_x
+    text(ass, tx, iy, ep.name, 23 * s, ep.current and WHITE or (dim and DIM or bgr('DDDDDD')), 4, ep.current)
+    -- Details, when open; the playing one always shows its time left
+    local y = iy + 28 * s
+    if ep.current or ep.open then
+      local sub
+      if ep.current then
+        sub = ep.left > 60 and (math.floor(ep.left / 60 + 0.5) .. ' min left') or 'Playing'
+      elseif ep.watched then
+        sub = 'Watched'
+      elseif ep.frac > 0 then
+        sub = math.floor(ep.left / 60 + 0.5) .. ' min left'
+      else
+        sub = 'Not started'
+      end
+      text(ass, tx, y, sub, 20 * s, ep.current and ACCENT or GREY, 4, ep.current)
+      y = y + SUB_H
+    end
+    if ep.open then
+      if ep.about then
+        text(ass, tx, y - 1 * s, ep.about, 18 * s, bgr('8A8A8A'), 4, false)
+        y = y + ABOUT_H
+      end
+      for _, line in ipairs(ep.lines) do
+        text(ass, tx, y, line, 21 * s, SOFT, 4, false)
+        y = y + LINE_H
+      end
+      if #ep.lines > 0 then y = y + 4 * s end
+      if not ep.current then
+        -- Play (again, for one already watched; it resumes one left part-way)
+        local label = ep.watched and 'Play again' or (ep.frac > 0 and 'Resume' or 'Play')
+        -- As wide as the label (widths measured in Noto Sans Bold, per unit
+        -- of font size), with the icon's 12 of padding mirrored after it
+        local label_w = ({ Play = 1.534, Resume = 2.92, ['Play again'] = 3.765 })[label] * 18
+        local bw, bh = (36 + label_w + 14) * s, 38 * s
+        local over = target('play-' .. ep.idx, tx, y - 10 * s, bw, bh, function() choose_episode(ep.idx) end)
+        rounded(ass, tx, y - 10 * s, bw, bh, 4 * s, over and bgr('FFC966') or ACCENT)
+        icon(ass, tx + 12 * s, y - 10 * s + bh / 2 - 8 * s, 16 * s, ICONS.play, ON_ACCENT)
+        text(ass, tx + 36 * s, y - 10 * s + bh / 2, label, 18 * s, ON_ACCENT, 4, true)
+      end
+    end
+    -- The chevron: down when closed, up when open
+    local cx, cy = px + pw - 52 * s, iy
+    if ep.open then
+      icon(ass, cx, cy - 12 * s, 24 * s, ICONS.chevron_up, WHITE)
+    else
+      icon(ass, cx, cy - 12 * s, 24 * s, ICONS.chevron, GREY)
+    end
+    end
+  end
+  clip_box = nil
+  if max_off > 0 then
+    table.insert(scroll_regions, { x = px, y = py + head, w = pw, h = ph - head, key = key, max = max_off })
+    -- A scrollbar down the right edge: the handle is the part of the season
+    -- in view, at where it sits in the season
+    local tx, ty0, th = px + pw - 14 * s, vy + 6 * s, view_h - 12 * s
+    rounded(ass, tx, ty0, 6 * s, th, 3 * s, '484848')
+    local hh = math.max(36 * s, th * view_h / content)
+    local hy = ty0 + (th - hh) * off / max_off
+    rounded(ass, tx, hy, 6 * s, hh, 3 * s, 'C8C8C8')
+  end
+
+  -- The season list (only when the tabs don't fit), over the rows
+  if season_menu and #seasons > 1 then
+    local item = 52 * s
+    local mx, my, mw = px + 28 * s, ty + 26 * s, 240 * s
+    local n = math.min(#seasons, 10)
+    rounded(ass, mx, my, mw, n * item + 12 * s, 4 * s, '1E1E1E')
+    for k = 1, n do
+      local season = seasons[k]
+      local iy2 = my + 6 * s + (k - 1) * item
+      local over = target('season-pick-' .. season, mx, iy2, mw, item, function()
+        episodes_season = season
+        season_menu = false
+        open_episode = nil
+        col_offset['episodes-' .. season] = nil
+        render()
+      end)
+      if over then rect(ass, mx, iy2, mw, item, '505050', '40') end
+      text(ass, mx + 18 * s, iy2 + item / 2, label_of(season, false), 20 * s,
+        (season == episodes_season or over) and WHITE or GREY, 4, season == episodes_season)
+      text(ass, mx + mw - 16 * s, iy2 + item / 2, #by_season[season] .. ' ep', 16 * s, GREY, 6, false)
     end
   end
 end

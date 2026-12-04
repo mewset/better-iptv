@@ -355,6 +355,12 @@ pub struct PlaylistEpisode {
     pub id: String,
     pub title: String,
     pub extension: String,
+    /// For the player's episode list: "52 min · 1 Nov 2024"
+    #[serde(default)]
+    pub about: Option<String>,
+    /// For the player's episode list: what happens in it
+    #[serde(default)]
+    pub plot: Option<String>,
 }
 
 /// Validate episode list
@@ -511,6 +517,8 @@ mod tests {
             id: "123".to_string(),
             title: "Episode 1".to_string(),
             extension: "mkv".to_string(),
+            about: None,
+            plot: None,
         }];
         assert!(validate_episodes(&episodes).is_ok());
     }
@@ -522,11 +530,15 @@ mod tests {
                 id: "123".to_string(),
                 title: "Episode 1".to_string(),
                 extension: "mkv".to_string(),
+                about: None,
+                plot: None,
             },
             PlaylistEpisode {
                 id: "456".to_string(),
                 title: "Episode 2".to_string(),
                 extension: "mp4".to_string(),
+                about: None,
+                plot: None,
             },
         ];
 
@@ -543,6 +555,8 @@ mod tests {
             id: "123".to_string(),
             title: "Episode 1".to_string(),
             extension: "mkv".to_string(),
+            about: None,
+            plot: None,
         }];
 
         let urls = build_episode_urls("http://example.com", "user", "p/w#1", &episodes);
@@ -557,6 +571,8 @@ mod tests {
             id: "123".to_string(),
             title: "Episode 1".to_string(),
             extension: "mkv".to_string(),
+            about: None,
+            plot: None,
         }];
 
         let urls = build_episode_urls("http://example.com/", "user", "pass", &episodes);

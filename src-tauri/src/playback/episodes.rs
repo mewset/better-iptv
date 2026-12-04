@@ -64,6 +64,24 @@ pub struct GuideEntry {
     pub p: f64,
     /// Its length in seconds, when known
     pub d: f64,
+    /// "52 min · 1 Nov 2024", when known
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub a: Option<String>,
+    /// Its plot, when known
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t: Option<String>,
+}
+
+/// Provider text for the guide: one line, at most `max` characters
+pub fn guide_text(raw: Option<&str>, max: usize) -> Option<String> {
+    let text: String = raw?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect();
+    (!text.is_empty()).then_some(text)
 }
 
 /// MPV arguments for a queue of titled episodes: the playlist (private, it
@@ -127,6 +145,17 @@ mod tests {
     }
 
     #[test]
+    fn guide_text_is_one_line_and_capped() {
+        assert_eq!(
+            guide_text(Some("  Two\nlines  of text "), 100).as_deref(),
+            Some("Two lines of text")
+        );
+        assert_eq!(guide_text(Some("abcdef"), 3).as_deref(), Some("abc"));
+        assert_eq!(guide_text(Some("   "), 10), None);
+        assert_eq!(guide_text(None, 10), None);
+    }
+
+    #[test]
     fn args_start_inside_the_queue_and_hand_over_the_guide() {
         let entries = vec![
             ("S1 E1 · A".to_string(), "http://p/1".to_string()),
@@ -135,13 +164,13 @@ mod tests {
         let guide = vec![
             GuideEntry {
                 w: true,
-                p: 0.0,
-                d: 0.0,
+                ..Default::default()
             },
             GuideEntry {
-                w: false,
                 p: 600.0,
                 d: 2400.0,
+                a: Some("52 min".into()),
+                ..Default::default()
             },
         ];
         let args = args(&entries, None, 1, &guide).unwrap();
@@ -153,7 +182,7 @@ mod tests {
         let json = std::fs::read_to_string(guide_arg).unwrap();
         assert_eq!(
             json,
-            r#"[{"w":true,"p":0.0,"d":0.0},{"w":false,"p":600.0,"d":2400.0}]"#
+            r#"[{"w":true,"p":0.0,"d":0.0},{"w":false,"p":600.0,"d":2400.0,"a":"52 min"}]"#
         );
         std::fs::remove_file(guide_arg).unwrap();
         std::fs::remove_file(args[3].strip_prefix("--playlist=").unwrap()).unwrap();

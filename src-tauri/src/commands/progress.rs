@@ -89,6 +89,7 @@ pub fn guide_for(
                 p: r.get(1)?,
                 d: r.get(2)?,
                 w: r.get(3)?,
+                ..Default::default()
             },
         ))
     })?;
