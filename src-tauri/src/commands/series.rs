@@ -4,6 +4,7 @@ use crate::commands::{progress, with_db};
 use crate::db::queries;
 use crate::error::AppError;
 use crate::playback;
+use crate::playback::mpv::PlayerWindow;
 use crate::playlist::{fetch_series_info, SeriesInfo, XtreamCredentials};
 use crate::series_domain::{self, PlaylistEpisode};
 use crate::state::{AppState, CurrentChannel};
@@ -63,7 +64,7 @@ pub async fn play_episode_with_season(
     series_channel_id: Option<i64>,
     // Seconds into the first episode to start at (resuming)
     start_secs: Option<f64>,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     series_domain::validate_episodes(&episodes)?;
     series_domain::validate_server_url(&server_url)?;
     series_domain::validate_credentials(&username, &password)?;
@@ -81,22 +82,27 @@ pub async fn play_episode_with_season(
     settings.start_secs = start_secs;
     let episode_ids: Vec<String> = episodes.iter().map(|e| e.id.clone()).collect();
 
-    progress::end_session(&state).await;
-    playback::play_playlist(state.mpv_player.clone(), urls, titles, settings).await?;
-    if let Some(series) = series_channel_id {
-        progress::begin_session(&state, series, episode_ids);
+    progress::record_now(&state).await;
+    let window = playback::play_playlist(state.mpv_player.clone(), urls, titles, settings).await?;
+    if window == PlayerWindow::Main {
+        progress::clear_session(&state);
+        if let Some(series) = series_channel_id {
+            progress::begin_session(&state, series, episode_ids);
+        }
+        *state.current_channel.write().await = Some(CurrentChannel {
+            id: None,
+            name: first_title.clone(),
+            url: first_url,
+            content_type: "series".to_string(),
+        });
     }
 
-    *state.current_channel.write().await = Some(CurrentChannel {
-        id: None,
-        name: first_title.clone(),
-        url: first_url,
-        content_type: "series".to_string(),
-    });
+    info!(
+        "Playing series episode: {} in the {:?} window",
+        first_title, window
+    );
 
-    info!("Playing series episode: {}", first_title);
-
-    Ok(())
+    Ok(window)
 }
 
 /// Seasons and episodes of an M3U series, read from `series_episodes`.
@@ -128,7 +134,7 @@ pub async fn play_series_episodes(
     episode_ids: Vec<i64>,
     // Seconds into the first episode to start at (resuming)
     start_secs: Option<f64>,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     if episode_ids.is_empty() {
         return Err(AppError::InvalidInput("No episodes provided".to_string()));
     }
@@ -147,28 +153,31 @@ pub async fn play_series_episodes(
     let first = &episodes[0];
     settings.start_secs = start_secs;
 
-    progress::end_session(&state).await;
-    playback::play_playlist(state.mpv_player.clone(), urls, titles, settings).await?;
-    // Every queued episode belongs to the first one's series (the frontend
-    // queues one season), and progress keys them by their row id
-    progress::begin_session(
-        &state,
-        first.series_channel_id,
-        episodes.iter().map(|e| e.id.to_string()).collect(),
-    );
-
-    *state.current_channel.write().await = Some(CurrentChannel {
-        id: None,
-        name: first.title.clone(),
-        url: first.url.clone(),
-        content_type: "series".to_string(),
-    });
+    progress::record_now(&state).await;
+    let window = playback::play_playlist(state.mpv_player.clone(), urls, titles, settings).await?;
+    if window == PlayerWindow::Main {
+        progress::clear_session(&state);
+        // Every queued episode belongs to the first one's series (the frontend
+        // queues one season), and progress keys them by their row id
+        progress::begin_session(
+            &state,
+            first.series_channel_id,
+            episodes.iter().map(|e| e.id.to_string()).collect(),
+        );
+        *state.current_channel.write().await = Some(CurrentChannel {
+            id: None,
+            name: first.title.clone(),
+            url: first.url.clone(),
+            content_type: "series".to_string(),
+        });
+    }
 
     info!(
-        "Playing M3U series episode: {} ({} queued)",
+        "Playing M3U series episode: {} ({} queued) in the {:?} window",
         first.title,
-        episodes.len()
+        episodes.len(),
+        window
     );
 
-    Ok(())
+    Ok(window)
 }

@@ -44,20 +44,20 @@ pub enum Write {
     },
 }
 
-/// The writes one snapshot calls for. An episode MPV moved on from was
-/// played to its end, so it is watched; the current file's position is kept
-/// once it is past the first half minute. Nothing without a length (a live
-/// stream, or a file still opening).
+/// The writes one snapshot calls for. An episode MPV moved on to the next
+/// from (it ended, or Next) is watched; a jump of more than one episode (the
+/// episode list, or the player settling on the entry it starts at in a
+/// queue of the whole series) marks nothing. The current file's position is
+/// kept once it is past the first half minute. Nothing without a length (a
+/// live stream, or a file still opening).
 pub fn step(session: &mut Session, snap: Snapshot) -> Vec<Write> {
     let mut writes = Vec::new();
-    if !session.episodes.is_empty() && snap.playlist_pos > session.last_playlist_pos {
-        for i in session.last_playlist_pos..snap.playlist_pos {
-            if let Some(id) = session.episodes.get(i) {
-                writes.push(Write::Watched {
-                    channel_id: session.channel_id,
-                    episode_id: id.clone(),
-                });
-            }
+    if !session.episodes.is_empty() && snap.playlist_pos == session.last_playlist_pos + 1 {
+        if let Some(id) = session.episodes.get(session.last_playlist_pos) {
+            writes.push(Write::Watched {
+                channel_id: session.channel_id,
+                episode_id: id.clone(),
+            });
         }
     }
     session.last_playlist_pos = snap.playlist_pos;
@@ -245,8 +245,33 @@ mod tests {
                 }
             ]
         );
-        // Out of the queue's range: nothing to attribute the position to
-        assert_eq!(step(&mut s, snap(40.0, Some(2400.0), 9)).len(), 2);
+        // Out of the queue's range: nothing to attribute the position to,
+        // and a jump marks nothing
+        assert_eq!(step(&mut s, snap(40.0, Some(2400.0), 9)), vec![]);
+    }
+
+    #[test]
+    fn starting_inside_a_queue_or_jumping_marks_nothing_watched() {
+        // The whole series is queued and play starts at the sixth entry; MPV
+        // may first report the top of the playlist, then the entry
+        let mut s = Session {
+            last_playlist_pos: 5,
+            ..episodes(3, &["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8"])
+        };
+        assert_eq!(step(&mut s, snap(0.0, None, 0)), vec![]);
+        let writes = step(&mut s, snap(40.0, Some(2400.0), 5));
+        assert!(writes.iter().all(|w| !matches!(w, Write::Watched { .. })));
+        // From the episode list: 6 to 8, skipping 7, marks nothing
+        assert!(step(&mut s, snap(40.0, Some(2400.0), 7))
+            .iter()
+            .all(|w| !matches!(w, Write::Watched { .. })));
+        // Then to the next one: 8 is watched
+        assert!(
+            step(&mut s, snap(40.0, Some(2400.0), 8)).contains(&Write::Watched {
+                channel_id: 3,
+                episode_id: "e8".into()
+            })
+        );
     }
 
     #[test]
