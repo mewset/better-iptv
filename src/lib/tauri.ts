@@ -7,10 +7,19 @@ export async function checkMpvInstalled(): Promise<boolean> {
   return await invoke('check_mpv_installed');
 }
 
-/** Plays a channel by id; the backend looks up its stream URL. */
+/**
+ * Which mpv window a start opened. 'main' is the one the app follows (the
+ * now-playing bar, Stop). 'extra' opens beside it when Settings → Playback
+ * allows multiple windows; the viewer handles that one in mpv alone.
+ */
+export type PlayerWindow = 'main' | 'extra';
+
 /** Play a channel; a film can start `startSecs` in (resuming). */
-export async function playChannel(channelId: number, startSecs?: number): Promise<void> {
-  await invoke('play_channel', startSecs === undefined ? { channelId } : { channelId, startSecs });
+export async function playChannel(channelId: number, startSecs?: number): Promise<PlayerWindow> {
+  return await invoke(
+    'play_channel',
+    startSecs === undefined ? { channelId } : { channelId, startSecs }
+  );
 }
 
 export async function stopPlayback(): Promise<void> {
@@ -165,7 +174,7 @@ export async function playEpisodeWithSeason(
   startSecs?: number,
   /** The episode in `episodes` to start at (the whole series is queued) */
   startIndex?: number
-): Promise<void> {
+): Promise<PlayerWindow> {
   return await invoke('play_episode_with_season', {
     serverUrl,
     username,
@@ -189,7 +198,7 @@ export async function playSeriesEpisodes(
   startSecs?: number,
   /** The episode in `episodeIds` to start at (the whole series is queued) */
   startIndex?: number
-): Promise<void> {
+): Promise<PlayerWindow> {
   return await invoke('play_series_episodes', {
     episodeIds,
     ...(startSecs === undefined ? {} : { startSecs }),

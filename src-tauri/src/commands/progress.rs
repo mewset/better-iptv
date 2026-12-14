@@ -61,6 +61,11 @@ pub async fn record_now(state: &AppState) {
 /// end it, so a snapshot of the next player is never put down to it.
 pub async fn end_session(state: &AppState) {
     record_now(state).await;
+    clear_session(state);
+}
+
+/// Clear the previous session only after a start has replaced the main player.
+pub fn clear_session(state: &AppState) {
     if let Ok(mut guard) = state.watching.lock() {
         *guard = None;
     }
