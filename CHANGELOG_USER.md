@@ -8,10 +8,20 @@ A simple overview of new features and improvements.
 
 ### New Features
 
+- Redesigned Home: a rotating banner of today's pick, trending and popular titles, then rows you can scroll sideways — what's on your favourite channels now, trending, recently added, your favourites and today's genres
+
+### Fixes
+
+- Fixed series with many seasons not showing all of them
+
+## Version 3.5.0 (December 6, 2026)
+
+### New Features
+
 - Added search on Home
 - Added a setting to hide the cast on movie and series pages
 - Added a tile view for a series' episodes
-- Redesigned Home: a rotating banner of today's pick, trending and popular titles, then rows you can scroll sideways — what's on your favourite channels now, trending, recently added, your favourites and today's genres
+- Added a setting that lets you watch several channels at once, each in its own player window (Issue: #119)
 
 ### Improvements
 
@@ -25,6 +35,7 @@ A simple overview of new features and improvements.
 ### Thanks
 
 - **@RyanBeckett** for search on Home, search results split by type, a tile view for episodes, a setting to hide the cast, and artwork for titles named in another language (#99, #101, #108, #116, #117)
+- **@chromozoom** for suggesting several channels at once in separate windows (Issue: #119)
 
 ## Version 3.4.0 (November 17, 2026)
 

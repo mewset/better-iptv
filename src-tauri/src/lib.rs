@@ -297,9 +297,9 @@ pub fn run() {
         });
 }
 
-/// Stop mpv when the app exits. The process ends without dropping the managed
-/// state, so `Drop for MpvPlayer` never runs, and mpv is a process of its
-/// own: without this it plays on after the window is gone.
+/// Stop mpv when the app exits, every window of it. The process ends without
+/// dropping the managed state, so `Drop for MpvPlayer` never runs, and mpv is
+/// a process of its own: without this it plays on after the window is gone.
 fn stop_player_on_exit(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
@@ -307,7 +307,7 @@ fn stop_player_on_exit(app: &tauri::AppHandle) {
     let Ok(mut player) = state.mpv_player.lock() else {
         return;
     };
-    if let Err(e) = player.stop() {
+    if let Err(e) = player.stop_all() {
         log::warn!("mpv was not stopped on exit: {e:#}");
     }
 }

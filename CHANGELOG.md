@@ -7,6 +7,21 @@ This file is a developer-changelog, aimed towards development changes.
 
 ### Added
 
+- **Home: a rotating banner and rows of posters** - Home showed a greeting, a paragraph about itself, the day's pick and six full-width genre slideshows of one title each, so a screen held one or two titles. Now:
+  - The greeting and date move into the top bar ("Good evening · Sunday, 15 November"); the explanatory paragraph is gone
+  - The banner rotates every 6 s through the day's pick, then the movies and series trending today in the library, then popular ones (`get_featured_titles`, both kinds, alternating; up to ten), with dots, holding still under the pointer or the focus and while the window is hidden, as in Movies and Series (#98)
+  - Below it, rows that scroll sideways (`HomeRail`: ‹ › buttons where there is more, no scrollbar; the vertical wheel stays with the page): **On now** (favourite live channels with the guide's now/next and progress), **Trending in your library**, **Recently added** (provider added time, movies and series), **Your favourites**, and the day's genre rows (`plan_home`, unchanged) as "Action movies", "Sci-Fi & Fantasy series" under a "Today's genres" heading. Empty rows are left out; blocked and adult titles stay out as before
+  - `useTmdbCards` asks for more than 120 cards in several batches, since Home warms a few rows at once
+  - `GenreSlideshow` is gone; the test setup's `ResizeObserver` mock is a class (components construct it with `new`)
+
+### Fixed
+
+- **Series: a long-running series shows all its seasons** - the season tabs in `DetailView` were one row that scrolled sideways with its scrollbar hidden, so nothing showed that there were more: 12 of 34 seasons were visible in a 1280 px window. The tabs now wrap onto more rows
+
+## [3.5.0] - 2026-12-06
+
+### Added
+
 - **Search results by type** - a search spans every content type, but its results used the channel card for everything: movie and series posters shrank into the logo slot, a click played a movie instead of opening it, and the header kept the name of the section the search started in
   - While searching, `SearchTypeTabs` splits the results into Movies / Series / Live TV (types without a result left out, each with its count) and the grid shows one type at a time with its own card: posters for Movies and Series (a click opens the detail view), channel cards for Live TV. One card kind per list keeps `useGridKeyboardNav`, the virtualiser and the ARIA grid unchanged
   - It opens on the section's own type when that has results, else the type with the most; the choice resets when the search is cleared
@@ -20,12 +35,10 @@ This file is a developer-changelog, aimed towards development changes.
   - Thanks to @RyanBeckett (#99)
 - **Settings: hide the cast on detail pages** - Settings › Metadata › Detail page › "Show the cast" (`detail_show_cast`, on by default) turns off the row of TMDB cast photos at the bottom of a movie's or series' page
   - Thanks to @RyanBeckett (#108)
-- **Home: a rotating banner and rows of posters** - Home showed a greeting, a paragraph about itself, the day's pick and six full-width genre slideshows of one title each, so a screen held one or two titles. Now:
-  - The greeting and date move into the top bar ("Good evening · Sunday, 15 November"); the explanatory paragraph is gone
-  - The banner rotates every 6 s through the day's pick, then the movies and series trending today in the library, then popular ones (`get_featured_titles`, both kinds, alternating; up to ten), with dots, holding still under the pointer or the focus and while the window is hidden, as in Movies and Series (#98)
-  - Below it, rows that scroll sideways (`HomeRail`: ‹ › buttons where there is more, no scrollbar; the vertical wheel stays with the page): **On now** (favourite live channels with the guide's now/next and progress), **Trending in your library**, **Recently added** (provider added time, movies and series), **Your favourites**, and the day's genre rows (`plan_home`, unchanged) as "Action movies", "Sci-Fi & Fantasy series" under a "Today's genres" heading. Empty rows are left out; blocked and adult titles stay out as before
-  - `useTmdbCards` asks for more than 120 cards in several batches, since Home warms a few rows at once
-  - `GenreSlideshow` is gone; the test setup's `ResizeObserver` mock is a class (components construct it with `new`)
+- **Multiple player windows** - Settings › Playback › "Allow multiple player windows" (`mpv_multiple_windows`, off by default). With it on, a start while the followed mpv window still plays opens a new mpv beside it instead of replacing it (`MpvPlayer::launch`)
+  - The app follows only the first window: the now-playing bar, the status poll and Stop are about it. `play_channel`, `play_episode_with_season` and `play_series_episodes` return `"main"` or `"extra"`, and an extra start leaves `current_channel` and the dock alone. Once the first window closes, the next start is followed
+  - Extra windows are reaped when closed (on each start and status poll) and all end with the app (`stop_all`, on `RunEvent::Exit` and in `Drop`)
+  - Thanks to @chromozoom for the request (#119)
 
 ### Changed
 
