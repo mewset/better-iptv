@@ -5,6 +5,13 @@ This file is a developer-changelog, aimed towards development changes.
 
 ## Unreleased
 
+### Added
+
+- **One card per film, with its versions on the detail page** - providers list a film once per copy: standard, 4K, and dubs in language categories ("German Movies", "Films Français"), each its own stream, so Movies showed the same poster two to four times (on one library 22,797 entries are 20,917 films). `lib/versions` groups them by title and year without quality or language tags (`titleKey`), reads each copy's quality (4K, UHD, 2160p in the name or category) and dub language (category words such as German/Deutsch/Français/Español, or a name tag such as `[DE]` or `FR - `), and picks the default copy from a new Settings > Playback > Preferred version (quality: 4K when available or Standard; audio: Original or a dub; stored as `version_quality` / `version_language`)
+  - Movies without a category, and search results, show one card per film, the preferred copy, with "· 3 versions" in its meta line; a chosen category still lists exactly its own entries. Series and channels are left as they are
+  - Copies are one film when their titles match ignoring case, accents, punctuation and quality/language tags (so a French "Top Gun : Maverick (2022)" joins "Top Gun: Maverick (2022)"), or when TMDB matched them to the same title (a new `get_title_tmdb_ids`), which catches translated titles such as "Die Truman Show (1998)". One matched copy is enough to bring its unmatched copies along; the ids are re-read every minute while the background scan runs
+  - The detail view offers Quality and Audio pickers when there is a choice, starting on the preference; Play plays the chosen copy, and a language without the chosen quality plays the copy it has
+
 ### Fixed
 
 - **Series: a long-running series shows all its seasons** - the season tabs in `DetailView` were one row that scrolled sideways with its scrollbar hidden, so nothing showed that there were more: 12 of 34 seasons were visible in a 1280 px window. The tabs now wrap onto more rows

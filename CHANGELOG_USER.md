@@ -6,6 +6,10 @@ A simple overview of new features and improvements.
 
 ## Unreleased
 
+### New Features
+
+- Films that come in several versions (standard, 4K, German or French dubs…) now show as one card; pick the quality and audio language on the film's page, and set your default under Settings › Playback › Preferred version
+
 ### Fixes
 
 - Fixed series with many seasons not showing all of them
