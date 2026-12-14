@@ -6,8 +6,14 @@ A simple overview of new features and improvements.
 
 ## Unreleased
 
+### New Features
+
+- Play on a series plays its next episode (or resumes the one you left part-way); click the poster or More info to open the series
+- Better IPTV remembers what you watch: films and episodes resume where you left off, watched ones get a mark (or mark them yourself, a whole season at once), and a series' Play button carries on with the next episode
+
 ### Fixes
 
+- Skipping around in the player's episode list no longer marks the episodes in between as watched
 - Fixed series with many seasons not showing all of them
 
 ## Version 3.5.0 (December 6, 2026)
