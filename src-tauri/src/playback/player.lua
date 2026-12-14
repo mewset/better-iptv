@@ -6,16 +6,16 @@
 --
 --                                                                   ✕
 --
---   ━━━━━━━━━━━━━━━●───────────────────────────────  42:10
---   ▶  🔊  Series  S2:E5  Episode name                ⏭  ▤  💬  ⚙  ⛶
+--   37:16 ━━━━━━━━━━━━━━━●─────────────────────────  −5:44
+--   ▶  ⏭  🔊 ──●──          S2:E5  Episode name           ▤  💬  ⚙  ⛶
 --
 -- Click the picture to pause, double-click for fullscreen. ←/→ jump 10 s,
 -- ↑/↓ change the volume. Hovering the timeline previews the frame there
 -- once it is downloaded (see Previews). In an episode's last minute a "Next
 -- Episode" button shows on its own. Live TV leaves out the timeline.
 --
--- Options (script-opts, prefix biptv-player-): series (the series' name, so
--- an episode reads "Series S2:E5 Name"), live (yes for live TV), accent (hex
+-- Options (script-opts, prefix biptv-player-): series (episode panel and pause screen),
+-- live (yes for live TV), accent (hex
 -- RRGGBB of the progress and highlights; the app's amber by default), mpv (the
 -- player program, for the previews) and work (a private folder for them).
 
@@ -119,15 +119,16 @@ end
 
 local ICONS = {
   play = 'm 6 3 l 21 12 l 6 21',
-  pause = 'm 5 3 l 10 3 l 10 21 l 5 21 m 14 3 l 19 3 l 19 21 l 14 21',
-  vol = 'm 2 9 l 7 9 l 13 3 l 13 21 l 7 15 l 2 15',
+  resume = 'm 5 2 l 22 12 5 22 m 6.7 5 l 6.7 19 18.6 12',
+  pause = 'm 4 3 l 10 3 10 21 4 21 m 5.5 4.5 l 5.5 19.5 8.5 19.5 8.5 4.5 ' ..
+    'm 14 3 l 20 3 20 21 14 21 m 15.5 4.5 l 15.5 19.5 18.5 19.5 18.5 4.5',
+  vol = 'm 2 9 l 7 9 l 13 3 l 13 21 l 7 15 l 2 15 m 3.5 10.5 l 3.5 13.5 7.6 13.5 11.5 17.5 11.5 6.5 7.6 10.5',
   wave1 = 'm 15 8 b 17 10 17 14 15 16 l 16 17 b 19 14 19 10 16 7',
   wave2 = 'm 17 5 b 21 9 21 15 17 19 l 18 20 b 23 15 23 9 18 4',
   mute = 'm 16 9 l 17 8 l 23 14 l 22 15 m 22 8 l 23 9 l 17 15 l 16 14',
-  next = 'm 3 3 l 16 12 l 3 21 m 18 3 l 21 3 l 21 21 l 18 21',
-  episodes = 'm 7 3 l 22 3 l 22 14 l 20 14 l 20 5 l 7 5 m 4 6 l 19 6 l 19 17 l 17 17 l 17 8 l 4 8 m 1 9 l 16 9 l 16 21 l 1 21',
-  subs = 'm 1 3 l 23 3 l 23 18 l 19 18 l 19 22 l 15 18 l 1 18',
-  -- The bubble's text lines, drawn dark over it
+  next = 'm 3 3 l 16 12 l 3 21 m 4.6 6 l 4.6 18 13.2 12 m 18 3 l 19.7 3 l 19.7 21 l 18 21',
+  episodes = 'm 7 3 l 22 3 l 22 14 l 20 14 l 20 5 l 7 5 m 4 6 l 19 6 l 19 17 l 17 17 l 17 8 l 4 8 m 1 9 l 16 9 l 16 21 l 1 21 m 2.5 10.5 l 2.5 19.5 14.5 19.5 14.5 10.5',
+  subs = 'm 1 3 l 23 3 l 23 18 l 19 18 l 19 22 l 15 18 l 1 18 m 2.5 4.5 l 2.5 16.5 15.6 16.5 17.5 18.4 17.5 16.5 21.5 16.5 21.5 4.5',
   subs_lines = 'm 4 8 l 10 8 l 10 10 l 4 10 m 12 8 l 20 8 l 20 10 l 12 10 m 4 12 l 14 12 l 14 14 l 4 14 m 16 12 l 20 12 l 20 14 l 16 14',
   full = 'm 1 1 l 9 1 l 9 3 l 3 3 l 3 9 l 1 9 m 15 1 l 23 1 l 23 9 l 21 9 l 21 3 l 15 3 m 1 15 l 3 15 l 3 21 l 9 21 l 9 23 l 1 23 m 21 15 l 23 15 l 23 23 l 15 23 l 15 21 l 21 21',
   unfull = 'm 7 1 l 9 1 l 9 9 l 1 9 l 1 7 l 7 7 m 15 1 l 17 1 l 17 7 l 23 7 l 23 9 l 15 9 m 1 15 l 9 15 l 9 23 l 7 23 l 7 17 l 1 17 m 15 15 l 23 15 l 23 17 l 17 17 l 17 23 l 15 23',
@@ -142,17 +143,27 @@ local ICONS = {
 local function gear()
   local cx, cy, teeth = 12, 12, 8
   local outer, root, hole = 11.5, 8.6, 3.6
-  local pts = {}
+  local pts, inner = {}, {}
   for i = 0, teeth - 1 do
     local a = i * 2 * math.pi / teeth
     local half = math.pi / teeth
     for _, p in ipairs({ { a - half * 0.95, root }, { a - half * 0.45, outer }, { a + half * 0.45, outer },
       { a + half * 0.95, root } }) do
+      local r = p[2] - 1.6
+      table.insert(inner, 1, string.format('%.2f %.2f', cx + r * math.cos(p[1]), cy + r * math.sin(p[1])))
       table.insert(pts, string.format('%.2f %.2f', cx + p[2] * math.cos(p[1]), cy + p[2] * math.sin(p[1])))
     end
   end
   local path = 'm ' .. pts[1] .. ' l ' .. table.concat(pts, ' ', 2)
+  path = path .. ' m ' .. inner[1] .. ' l ' .. table.concat(inner, ' ', 2)
   local ring = {}
+  for i = 0, 24 do
+    local a = i * 2 * math.pi / 24
+    table.insert(ring, string.format('%.2f %.2f', cx + hole * math.cos(a), cy + hole * math.sin(a)))
+  end
+  path = path .. ' m ' .. ring[1] .. ' l ' .. table.concat(ring, ' ', 2)
+  ring = {}
+  hole = hole - 1.5
   for i = 24, 0, -1 do
     local a = i * 2 * math.pi / 24
     table.insert(ring, string.format('%.2f %.2f', cx + hole * math.cos(a), cy + hole * math.sin(a)))
@@ -171,7 +182,7 @@ local last_activity = mp.get_time()
 local hidden_after = 3
 local targets = {} -- clickable rects of the last render: {x, y, w, h, fn, id}
 local hover_id = nil
-local panel = nil -- 'tracks' | 'episodes' | 'volume' | nil
+local panel = nil -- 'tracks' | 'episodes' | 'settings' | nil
 -- A panel column longer than the screen scrolls: its first shown row, by
 -- column title, kept while the panel stays open; and the areas the wheel
 -- scrolls in the last render ({x, y, w, h, key, max})
@@ -363,7 +374,7 @@ end)
 ---------------------------------------------------------------------------
 
 local function timeline_geometry()
-  local x0, x1 = 88 * s, w - 186 * s
+  local x0, x1 = 210 * s, w - 210 * s
   local y = h - 148 * s
   return x0, x1, y
 end
@@ -407,8 +418,9 @@ local function draw_timeline(ass)
   rect(ass, x0, y - thick / 2, x1 - x0, thick, TRACK)
   rect(ass, x0, y - thick / 2, (x1 - x0) * buffered, thick, BUFFERED)
   rect(ass, x0, y - thick / 2, (x1 - x0) * frac, thick, ACCENT)
-  circle(ass, x0 + (x1 - x0) * frac, y, (hovered and 18 or 14) * s, ACCENT)
-  text(ass, w - 80 * s, y, fmt_time(duration - pos), 30 * s, WHITE, 6)
+  circle(ass, x0 + (x1 - x0) * frac, y, (hovered and 12 or 6) * s, ACCENT)
+  text(ass, 80 * s, y, fmt_time(pos), 28 * s, WHITE, 4)
+  text(ass, w - 80 * s, y, '−' .. fmt_time(math.max(0, duration - pos)), 28 * s, WHITE, 6)
 
   -- Preview: the time under the mouse, and the frame there once downloaded
   preview_wanted = false
@@ -449,10 +461,12 @@ local function button(ass, id, x, cy, size, path, fn, scale_hover)
   return hovered
 end
 
+local volume_x, volume_width = 0, 0
+local volume_drag = false
 local function draw_volume(ass, x, cy, size)
   local muted = prop('mute', false)
   local volume = prop('volume', 100)
-  local hovered = target('volume', x - 8 * s, cy - size / 2 - 8 * s, size + 16 * s, size + 16 * s, function()
+  target('volume', x - 8 * s, cy - size / 2 - 8 * s, size + 16 * s, size + 16 * s, function()
     mp.commandv('cycle', 'mute')
   end)
   icon(ass, x, cy - size / 2, size, ICONS.vol, WHITE)
@@ -462,33 +476,17 @@ local function draw_volume(ass, x, cy, size)
     icon(ass, x, cy - size / 2, size, ICONS.wave1, WHITE)
     if volume > 50 then icon(ass, x, cy - size / 2, size, ICONS.wave2, WHITE) end
   end
-  -- Hovering the speaker opens a slider above it, as long as the mouse stays on either
-  local sw, sh = 44 * s, 200 * s
-  local sx, sy = x + size / 2 - sw / 2, cy - size / 2 - 24 * s - sh
-  if hovered then panel = 'volume' end
-  if panel == 'volume' then
-    local on_slider = inside(sx - 12 * s, sy, sw + 24 * s, sh + 30 * s)
-    if not hovered and not on_slider then
-      panel = nil
-      return
-    end
-    rounded(ass, sx, sy, sw, sh, 6 * s, PANEL, '10')
-    local bx, by, bh = sx + sw / 2 - 4 * s, sy + 20 * s, sh - 40 * s
-    local frac = muted and 0 or math.min(1, volume / 100)
-    rect(ass, bx, by, 8 * s, bh, TRACK)
-    rect(ass, bx, by + bh * (1 - frac), 8 * s, bh * frac, ACCENT)
-    circle(ass, bx + 4 * s, by + bh * (1 - frac), 12 * s, ACCENT)
-    target('volume-slider', sx, sy, sw, sh, function() panel = 'volume-drag' end)
-  end
+  volume_x, volume_width = x + size + 22 * s, 140 * s
+  local active = target('volume-slider', volume_x - 8 * s, cy - 22 * s, volume_width + 16 * s, 44 * s,
+    function() volume_drag = true end)
+  local fill = muted and 0 or volume_width * math.min(1, volume / 100)
+  rect(ass, volume_x, cy - 2 * s, volume_width, 4 * s, TRACK)
+  rect(ass, volume_x, cy - 2 * s, fill, 4 * s, WHITE)
+  circle(ass, volume_x + fill, cy, (active and 9 or 7) * s, WHITE)
 end
 
 local function set_volume_from_mouse()
-  local size = 48 * s
-  local sh = 200 * s
-  local cy = h - 70 * s
-  local by = cy - size / 2 - 24 * s - sh + 20 * s
-  local bh = sh - 40 * s
-  local frac = math.min(1, math.max(0, 1 - (mouse.y - by) / bh))
+  local frac = math.min(1, math.max(0, (mouse.x - volume_x) / volume_width))
   mp.set_property_number('volume', math.floor(frac * 100 + 0.5))
   mp.set_property_bool('mute', false)
 end
@@ -864,21 +862,35 @@ local ROW_PLAYING = bgr('111111')
 -- Provider text in lines of at most `chars` characters (libass wraps only
 -- at the window's edge), and at most `max` lines, the last one ending "…"
 local function wrap(str, chars, max)
-  local lines, line = {}, ''
+  local lines, line, used = {}, '', 0
+  local function flush()
+    lines[#lines + 1] = line
+    line, used = '', 0
+  end
+  -- Count UTF-8 characters rather than bytes. Split unbroken provider text
+  -- at character boundaries, allowing extra room for wide glyphs.
   for word in str:gmatch('%S+') do
-    if line == '' then
-      line = word
-    elseif #line + 1 + #word <= chars then
-      line = line .. ' ' .. word
+    local width = 0
+    for ch in word:gmatch('[%z\1-\127\194-\244][\128-\191]*') do
+      width = width + (#ch >= 3 and 2 or 1)
+    end
+    if used > 0 and used + 1 + width > chars then flush() end
+    if #lines >= max then break end
+    if width > chars then
+      for ch in word:gmatch('[%z\1-\127\194-\244][\128-\191]*') do
+        local n = #ch >= 3 and 2 or 1
+        if used + n > chars then flush() end
+        if #lines >= max then break end
+        line, used = line .. ch, used + n
+      end
     else
-      table.insert(lines, line)
-      line = word
+      if used > 0 then line, used = line .. ' ', used + 1 end
+      line, used = line .. word, used + width
     end
   end
-  if line ~= '' then table.insert(lines, line) end
-  if #lines > max then
-    lines = { (table.unpack or unpack)(lines, 1, max) }
-    lines[max] = lines[max]:gsub('%s*%S*$', '') .. '…'
+  if line ~= '' then flush()
+  elseif #lines == max then
+    lines[max] = lines[max]:gsub('[%.,;:]+$', '') .. '…'
   end
   return lines
 end
@@ -1258,7 +1270,7 @@ local function credits_start(duration)
   return duration - math.max(150, duration * 0.05)
 end
 
--- "Watch credits" hides the card for the rest of this episode
+-- "Watch Credits" hides the card for the rest of this episode
 local credits_watched = false
 mp.register_event('file-loaded', function() credits_watched = false end)
 
@@ -1268,21 +1280,21 @@ local function draw_next_episode_card(ass)
   local duration = prop('duration', 0)
   local pos = prop('time-pos', 0)
   if duration < 300 or pos < credits_start(duration) then return end
-  local bw, bh = 280 * s, 64 * s
-  local bx, by = w - bw - 80 * s, h - (visible and 260 or 120) * s
+  local bw, bh = 232 * s, 52 * s
+  local bx, by = w - bw - 80 * s, h - (visible and 244 or 108) * s
   local hovered = target('next-card', bx, by, bw, bh, function() mp.command('playlist-next') end)
-  rounded(ass, bx, by, bw, bh, 4 * s, hovered and 'E6E6E6' or WHITE)
-  icon(ass, bx + 26 * s, by + bh / 2 - 14 * s, 28 * s, ICONS.play, '000000')
-  text(ass, bx + 70 * s, by + bh / 2, 'Next Episode', 30 * s, '000000', 4, true)
+  rounded(ass, bx, by, bw, bh, 8 * s, hovered and WHITE or ACCENT)
+  icon(ass, bx + 18 * s, by + bh / 2 - 13 * s, 26 * s, ICONS.next, ON_ACCENT)
+  text(ass, bx + 54 * s, by + bh / 2, 'Next Episode', 26 * s, ON_ACCENT, 4, true)
   -- Beside it, as quiet as a secondary button: keep watching the credits
-  local cw = 230 * s
+  local cw = 186 * s
   local cx = bx - cw - 16 * s
   local stay = target('watch-credits', cx, by, cw, bh, function()
     credits_watched = true
     render()
   end)
-  rounded(ass, cx, by, cw, bh, 4 * s, '000000', stay and '30' or '60')
-  text(ass, cx + cw / 2, by + bh / 2, 'Watch credits', 28 * s, WHITE, 5, true)
+  text(ass, cx + cw / 2 + s, by + bh / 2 + s, 'Watch Credits', 25 * s, '000000', 5, true)
+  text(ass, cx + cw / 2, by + bh / 2, 'Watch Credits', 25 * s, stay and ACCENT or WHITE, 5, true)
 end
 
 ---------------------------------------------------------------------------
@@ -1317,6 +1329,47 @@ function sync_wheel()
   end
 end
 
+-- Use the same playlist entry as the episode panel. Films may only have a title.
+local function draw_pause_details(ass)
+  local season, number, name = parse_episode(prop('media-title', ''))
+  local info = load_guide()[playlist_pos() + 1] or {}
+  local title = season and opts.series ~= '' and opts.series or name
+  local episode = ''
+  if season then
+    local label = season == 0 and 'Specials' or 'Season ' .. season
+    episode = label .. ' · Episode ' .. number
+    if name ~= '' and name ~= 'Episode ' .. number and name ~= title then
+      episode = episode .. ' — ' .. name
+    end
+  end
+  local title_step, episode_step, plot_step = 86, 54, 36
+  local titles = wrap(title, 25, 2)
+  local episodes = wrap(episode, 54, 2)
+  local heading = #titles * title_step + #episodes * episode_step
+  -- Leave room for the close button and the timeline. Keep short blocks
+  -- centred and move longer ones up only as far as necessary.
+  local bottom = h / s - 210
+  local max_lines = math.max(1, math.floor((bottom - 130 - heading) / plot_step))
+  local plot = type(info.t) == 'string' and wrap(info.t, 56, max_lines) or {}
+  if #titles + #episodes + #plot == 0 then return end
+
+  -- Darken only the left side, keeping the picture visible to the right.
+  for i = 0, 95 do
+    local x = math.floor(w * i / 128)
+    local opacity = 0.8 * (1 + math.cos(math.pi * i / 96)) / 2
+    rect(ass, x, 0, math.floor(w * (i + 1) / 128) - x, h, '000000', string.format('%02X', math.floor(255 * (1 - opacity))))
+  end
+  local height = heading + #plot * plot_step
+  local x, y = w * 0.07, math.min((h - height * s) / 2, (bottom - height) * s)
+  local function line(str, size, step, bold)
+    text(ass, x, y, str, size * s, WHITE, 7, bold)
+    y = y + step * s
+  end
+  for _, str in ipairs(titles) do line(str, 86, title_step, true) end
+  for _, str in ipairs(episodes) do line(str, 44, episode_step, true) end
+  for _, str in ipairs(plot) do line(str, 38, plot_step, false) end
+end
+
 local function draw_now()
   local dims = mp.get_property_native('osd-dimensions')
   if not dims or dims.w == 0 then return end
@@ -1327,6 +1380,10 @@ local function draw_now()
   local ass = assdraw.ass_new()
 
   if visible then
+    local paused = prop('pause', false)
+    if paused and not opts.live and not panel and not seeking and not inside(0, h - 180 * s, w, 60 * s) then
+      draw_pause_details(ass)
+    end
     draw_gradient(ass, true)
     draw_gradient(ass, false)
 
@@ -1339,13 +1396,21 @@ local function draw_now()
 
     local cy, size = h - 70 * s, 48 * s
     local x = 100 * s
-    local paused = prop('pause', false)
-    button(ass, 'play', x - 12 * s, cy, size, paused and ICONS.play or ICONS.pause, function()
+    button(ass, 'play', x - 12 * s, cy, size, paused and ICONS.resume or ICONS.pause, function()
       mp.commandv('cycle', 'pause')
     end)
-    x = x + 100 * s
+    x = x + 90 * s
+    if has_next() then
+      button(ass, 'next', x - 12 * s, cy, size, ICONS.next, function() mp.command('playlist-next') end)
+      x = x + 90 * s
+    end
     draw_volume(ass, x - 12 * s, cy, size)
-    draw_title(ass, x + 72 * s, cy)
+    if not paused or opts.live then
+      clip_box = { math.ceil(volume_x + volume_width + 16 * s), math.floor(cy - size),
+        math.floor(w - (playlist_count() > 1 and 496 or 380) * s), math.ceil(cy + size) }
+      draw_title(ass, volume_x + volume_width + 40 * s, cy)
+      clip_box = nil
+    end
 
     -- Right side, from the edge inwards
     local rx = w - 103 * s
@@ -1362,7 +1427,7 @@ local function draw_now()
       panel = panel == 'tracks' and nil or 'tracks'
     end)
     local lk = tracks_hover and 1.2 or 1
-    icon(ass, rx - size * lk / 2, cy - size * lk / 2, size * lk, ICONS.subs_lines, '000000')
+    icon(ass, rx - size * lk / 2, cy - size * lk / 2, size * lk, ICONS.subs_lines, WHITE)
     if tracks_hover then panel = 'tracks' end
     local tracks_x = rx
     rx = rx - 116 * s
@@ -1372,10 +1437,6 @@ local function draw_now()
         panel = panel == 'episodes' and nil or 'episodes'
       end)
       if episodes_hover then panel = 'episodes' end
-      rx = rx - 116 * s
-    end
-    if has_next() then
-      button(ass, 'next', rx - size / 2, cy, size, ICONS.next, function() mp.command('playlist-next') end)
     end
 
     if panel == 'tracks' then draw_tracks_panel(ass, tracks_x, tracks_hover) end
@@ -1383,7 +1444,7 @@ local function draw_now()
     if panel == 'episodes' then draw_episodes_panel(ass, episodes_x, episodes_hover) end
   end
 
-  if not opts.live then draw_next_episode_card(ass) end
+  if not opts.live and not prop('pause', false) then draw_next_episode_card(ass) end
 
   if not (visible and preview_wanted) then preview_hide() end
   sync_wheel()
@@ -1430,7 +1491,7 @@ end
 mp.add_periodic_timer(0.25, function()
   local idle = mp.get_time() - last_activity > hidden_after
   local over_controls = mouse.y > h - 220 * s or mouse.y < 140 * s
-  if visible and idle and not prop('pause', false) and panel == nil and not seeking and not over_controls then
+  if visible and idle and not prop('pause', false) and panel == nil and not seeking and not volume_drag and not over_controls then
     set_visible(false)
   end
   render()
@@ -1458,7 +1519,7 @@ mp.observe_property('mouse-pos', 'native', function(_, pos)
   if moved then
     activity()
     if seeking then seek_to_mouse(false) end
-    if panel == 'volume-drag' then set_volume_from_mouse() end
+    if volume_drag then set_volume_from_mouse() end
   end
   local t = hit()
   hover_id = t and t.id or nil
@@ -1496,12 +1557,13 @@ mp.add_forced_key_binding('MBTN_LEFT', 'biptv-click', function(e)
       seek_to_mouse(true)
       seeking = false
     end
-    if panel == 'volume-drag' then panel = 'volume' end
+    volume_drag = false
   end
 end, { complex = true })
 mp.add_forced_key_binding('MBTN_LEFT_DBL', 'biptv-dbl', function() end)
 mp.add_forced_key_binding('MOUSE_LEAVE', 'biptv-leave', function()
   mouse.x, mouse.y = -1, -1
+  volume_drag = false
   panel = nil
 end)
 
