@@ -6,6 +6,10 @@ A simple overview of new features and improvements.
 
 ## Unreleased
 
+### New Features
+
+- Movies and Series have a new bar: genres along the top, a categories panel, a 4K switch and 4K badges on posters
+
 ### Fixes
 
 - Fixed series with many seasons not showing all of them
