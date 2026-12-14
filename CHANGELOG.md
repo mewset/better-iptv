@@ -7,6 +7,22 @@ This file is a developer-changelog, aimed towards development changes.
 
 ### Added
 
+- **Movies and Series browse bar** - the category chip row in Movies and Series becomes one bar under the top bar: genre tabs on the left, then the provider category, a 4K switch (Movies) and the sort menu on the right. Live TV keeps its category chips
+  - **Genre tabs** (`BrowseBar`): one line that scrolls sideways with no scrollbar; edge fades and ‹ › buttons show where there is more, and a mouse wheel over the strip scrolls it. Ordered by how many titles carry each genre; clicking the active one clears it. Genres combine with the category
+  - Genres come from a new `get_title_genres` command: series use the provider's own `genre` from `get_series` (stored in a new `channels.genres` column, on import and on every refresh, like `rating`), movies use TMDB (`get_vod_streams` sends none), so movie genres grow as the background scan matches titles; the strip re-reads them every minute in Movies
+  - **Categories** move into a side panel (`CategoryPanel`) that opens from the right beside its button: All, pinned, then the rest, with a filter box and the same pins; built on `useModalDialog`
+  - **4K**: a switch in Movies and a 4K badge on posters, from `lib/fourK` (4K, UHD or 2160p as a word in the title or category, so "24K Magic" is not 4K). A series in the Series section no longer wears the "Series" tag (it still does in Favorites and search, where types mix)
+  - Nothing in the bar animates (no transitions, instant scroll jumps): see the DMA-BUF stale-frame note in #95
+  - The test setup's `ResizeObserver` mock is now a class, since components construct it with `new`
+
+### Fixed
+
+- **Series: a long-running series shows all its seasons** - the season tabs in `DetailView` were one row that scrolled sideways with its scrollbar hidden, so nothing showed that there were more: 12 of 34 seasons were visible in a 1280 px window. The tabs now wrap onto more rows
+
+## [3.5.0] - 2026-12-06
+
+### Added
+
 - **Search results by type** - a search spans every content type, but its results used the channel card for everything: movie and series posters shrank into the logo slot, a click played a movie instead of opening it, and the header kept the name of the section the search started in
   - While searching, `SearchTypeTabs` splits the results into Movies / Series / Live TV (types without a result left out, each with its count) and the grid shows one type at a time with its own card: posters for Movies and Series (a click opens the detail view), channel cards for Live TV. One card kind per list keeps `useGridKeyboardNav`, the virtualiser and the ARIA grid unchanged
   - It opens on the section's own type when that has results, else the type with the most; the choice resets when the search is cleared
@@ -20,13 +36,10 @@ This file is a developer-changelog, aimed towards development changes.
   - Thanks to @RyanBeckett (#99)
 - **Settings: hide the cast on detail pages** - Settings › Metadata › Detail page › "Show the cast" (`detail_show_cast`, on by default) turns off the row of TMDB cast photos at the bottom of a movie's or series' page
   - Thanks to @RyanBeckett (#108)
-- **Movies and Series browse bar** - the category chip row in Movies and Series becomes one bar under the top bar: genre tabs on the left, then the provider category, a 4K switch (Movies) and the sort menu on the right. Live TV keeps its category chips
-  - **Genre tabs** (`BrowseBar`): one line that scrolls sideways with no scrollbar; edge fades and ‹ › buttons show where there is more, and a mouse wheel over the strip scrolls it. Ordered by how many titles carry each genre; clicking the active one clears it. Genres combine with the category
-  - Genres come from a new `get_title_genres` command: series use the provider's own `genre` from `get_series` (stored in a new `channels.genres` column, on import and on every refresh, like `rating`), movies use TMDB (`get_vod_streams` sends none), so movie genres grow as the background scan matches titles; the strip re-reads them every minute in Movies
-  - **Categories** move into a side panel (`CategoryPanel`) that opens from the right beside its button: All, pinned, then the rest, with a filter box and the same pins; built on `useModalDialog`
-  - **4K**: a switch in Movies and a 4K badge on posters, from `lib/fourK` (4K, UHD or 2160p as a word in the title or category, so "24K Magic" is not 4K). A series in the Series section no longer wears the "Series" tag (it still does in Favorites and search, where types mix)
-  - Nothing in the bar animates (no transitions, instant scroll jumps): see the DMA-BUF stale-frame note in #95
-  - The test setup's `ResizeObserver` mock is now a class, since components construct it with `new`
+- **Multiple player windows** - Settings › Playback › "Allow multiple player windows" (`mpv_multiple_windows`, off by default). With it on, a start while the followed mpv window still plays opens a new mpv beside it instead of replacing it (`MpvPlayer::launch`)
+  - The app follows only the first window: the now-playing bar, the status poll and Stop are about it. `play_channel`, `play_episode_with_season` and `play_series_episodes` return `"main"` or `"extra"`, and an extra start leaves `current_channel` and the dock alone. Once the first window closes, the next start is followed
+  - Extra windows are reaped when closed (on each start and status poll) and all end with the app (`stop_all`, on `RunEvent::Exit` and in `Drop`)
+  - Thanks to @chromozoom for the request (#119)
 
 ### Changed
 

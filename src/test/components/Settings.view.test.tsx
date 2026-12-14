@@ -49,7 +49,7 @@ vi.mock('../../lib/tauri', () => ({
   verifyParentalPin: vi.fn(async () => true),
   setParentalPin: vi.fn(async () => {}),
   stopPlayback: vi.fn(async () => {}),
-  playChannel: vi.fn(async () => {}),
+  playChannel: vi.fn(async () => 'main' as const),
   renamePlaylist: vi.fn(async () => {}),
   deletePlaylist: vi.fn(async () => {}),
   setActiveProfileId: vi.fn(async () => {}),
@@ -180,7 +180,7 @@ describe('Settings as a view', () => {
     render(<Settings onClose={vi.fn()} />);
 
     // Sequential loading would show exactly one pending call here.
-    await waitFor(() => expect(release).toHaveLength(18));
+    await waitFor(() => expect(release).toHaveLength(19));
     release.forEach((r) => r());
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled());
   });
@@ -627,6 +627,11 @@ describe('Settings as a view', () => {
     expect(hardware).toBeChecked();
     expect(hardware).toHaveAccessibleDescription('Use GPU for video decoding (recommended)');
     expect(screen.getByRole('checkbox', { name: 'Start in fullscreen' })).not.toBeChecked();
+    const multipleWindows = screen.getByRole('checkbox', {
+      name: 'Allow multiple player windows',
+    });
+    expect(multipleWindows).not.toBeChecked();
+    fireEvent.click(multipleWindows);
     for (const name of [
       'Video output',
       'Deinterlacing',
@@ -651,6 +656,7 @@ describe('Settings as a view', () => {
     await waitFor(() =>
       expect(setSetting).toHaveBeenCalledWith('mpv_hardware_acceleration', 'false')
     );
+    expect(setSetting).toHaveBeenCalledWith('mpv_multiple_windows', 'true');
   });
 
   it('with a PIN set, the Parental section shows and changes nothing until the PIN is entered', async () => {

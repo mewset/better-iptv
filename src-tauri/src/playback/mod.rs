@@ -1,7 +1,7 @@
 pub mod mpv;
 
 use crate::error::AppError;
-use mpv::{MpvPlaybackOptions, MpvPlayer, PlaybackStatus};
+use mpv::{MpvPlaybackOptions, MpvPlayer, PlaybackStatus, PlayerWindow};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The MPV controller shared between commands.
@@ -20,6 +20,9 @@ pub struct PlaybackSettings {
     pub cache_secs: Option<u32>,
     pub start_volume: Option<u32>,
     pub user_agent: Option<String>,
+    /// Not an mpv option: whether a start may open a window beside the one
+    /// playing instead of replacing it (Settings → Playback).
+    pub multiple_windows: bool,
 }
 
 impl PlaybackSettings {
@@ -58,10 +61,10 @@ pub async fn play_stream(
     player: SharedPlayer,
     url: String,
     settings: PlaybackSettings,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     tokio::task::spawn_blocking(move || {
         let mut mpv = lock_player(&player)?;
-        mpv.play_stream(&url, &settings.as_options())
+        mpv.play_stream(&url, &settings.as_options(), settings.multiple_windows)
             .map_err(mpv_failure)
     })
     .await?
@@ -73,16 +76,21 @@ pub async fn play_playlist(
     urls: Vec<String>,
     titles: Vec<String>,
     settings: PlaybackSettings,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     tokio::task::spawn_blocking(move || {
         let mut mpv = lock_player(&player)?;
-        mpv.play_playlist(&urls, &titles, &settings.as_options())
-            .map_err(mpv_failure)
+        mpv.play_playlist(
+            &urls,
+            &titles,
+            &settings.as_options(),
+            settings.multiple_windows,
+        )
+        .map_err(mpv_failure)
     })
     .await?
 }
 
-/// Kill the running MPV process, if any.
+/// Kill the followed MPV process, if any. Extra windows play on.
 pub async fn stop(player: SharedPlayer) -> Result<(), AppError> {
     tokio::task::spawn_blocking(move || {
         let mut mpv = lock_player(&player)?;
@@ -127,6 +135,7 @@ mod tests {
             cache_secs: None,
             start_volume: None,
             user_agent: None,
+            multiple_windows: false,
         }
     }
 
