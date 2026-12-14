@@ -6,6 +6,10 @@ A simple overview of new features and improvements.
 
 ## Unreleased
 
+### New Features
+
+- Redesigned Home: a rotating banner of today's pick, trending and popular titles, then rows you can scroll sideways — what's on your favourite channels now, trending, recently added, your favourites and today's genres
+
 ### Fixes
 
 - Fixed series with many seasons not showing all of them
