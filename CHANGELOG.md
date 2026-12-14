@@ -7,6 +7,25 @@ This file is a developer-changelog, aimed towards development changes.
 
 ### Added
 
+- **Watch progress: resume, watched marks and next up** - The app did not know what had been watched (`watch_history` exists but nothing writes it). Now:
+  - MPV is started with `--input-ipc-server` (a socket per app process; a named pipe on Windows). While a film or episodes play, a background task asks it every 5 s for `time-pos`, `duration` and `playlist-pos` (`playback::ipc`) and saves the position per film and episode in `watch_progress` (keyed by channel and episode id, '' for a film; rows go with their channel). Before MPV is replaced or stopped from the app the position is saved once more. Less than 30 s in is not kept; past 90 % counts as watched, and so does an episode MPV moves on from
+  - Resume: `play_channel`, `play_episode_with_season` (which also takes the series' channel id) and `play_series_episodes` take `start_secs`, passed to MPV as a per-file option (`--{ --start=N url --}`) so the rest of a queue still starts at the beginning. A film picks up where it was left; the detail page says "Resume from 42:10", with "Start over" and the time left
+  - Watched marks: a toggle on a film's page and on each episode row, "Mark season watched", progress bars on posters and episode thumbnails, a mark on watched films (`get_watch_progress`, `set_watched`)
+  - A series' Play carries on: the episode left part-way ("Resume S2 E4 · 12:30"), else the first unwatched one after the last watched ("Play S2 E5"), else the first; the page opens on that season (`lib/watchProgress.ts`)
+
+### Changed
+
+- **Play on a series plays it** - A series' Play (posters, and the banner) opened its page. It now plays where the series' page would carry on (#107's `nextUp`): the episode left part-way, from its position; else the next unwatched; else the first, with the rest of the series queued behind it (`lib/seriesQueue.ts`: into the next seasons, specials only when starting in them, up to 60, each titled "S2 E5 · Name"). Clicking the poster itself still opens the page, and the banner gets **More info** beside Play for that. If the provider fails to answer, the page opens instead
+
+### Fixed
+
+- **Watch progress: only moving on to the next episode marks one watched** - The recorder marked every episode between the last playlist entry and the current one watched, so a jump (from the player's episode list, or MPV first reporting the top of a playlist that starts further in) could mark episodes nobody watched. Now only an advance of exactly one entry (the episode ended, or Next) marks the one left (`progress::step`)
+- **Series: a long-running series shows all its seasons** - the season tabs in `DetailView` were one row that scrolled sideways with its scrollbar hidden, so nothing showed that there were more: 12 of 34 seasons were visible in a 1280 px window. The tabs now wrap onto more rows
+
+## [3.5.0] - 2026-12-06
+
+### Added
+
 - **Search results by type** - a search spans every content type, but its results used the channel card for everything: movie and series posters shrank into the logo slot, a click played a movie instead of opening it, and the header kept the name of the section the search started in
   - While searching, `SearchTypeTabs` splits the results into Movies / Series / Live TV (types without a result left out, each with its count) and the grid shows one type at a time with its own card: posters for Movies and Series (a click opens the detail view), channel cards for Live TV. One card kind per list keeps `useGridKeyboardNav`, the virtualiser and the ARIA grid unchanged
   - It opens on the section's own type when that has results, else the type with the most; the choice resets when the search is cleared
@@ -20,18 +39,16 @@ This file is a developer-changelog, aimed towards development changes.
   - Thanks to @RyanBeckett (#99)
 - **Settings: hide the cast on detail pages** - Settings › Metadata › Detail page › "Show the cast" (`detail_show_cast`, on by default) turns off the row of TMDB cast photos at the bottom of a movie's or series' page
   - Thanks to @RyanBeckett (#108)
-- **Watch progress: resume, watched marks and next up** - The app did not know what had been watched (`watch_history` exists but nothing writes it). Now:
-  - MPV is started with `--input-ipc-server` (a socket per app process; a named pipe on Windows). While a film or episodes play, a background task asks it every 5 s for `time-pos`, `duration` and `playlist-pos` (`playback::ipc`) and saves the position per film and episode in `watch_progress` (keyed by channel and episode id, '' for a film; rows go with their channel). Before MPV is replaced or stopped from the app the position is saved once more. Less than 30 s in is not kept; past 90 % counts as watched, and so does an episode MPV moves on from
-  - Resume: `play_channel`, `play_episode_with_season` (which also takes the series' channel id) and `play_series_episodes` take `start_secs`, passed to MPV as a per-file option (`--{ --start=N url --}`) so the rest of a queue still starts at the beginning. A film picks up where it was left; the detail page says "Resume from 42:10", with "Start over" and the time left
-  - Watched marks: a toggle on a film's page and on each episode row, "Mark season watched", progress bars on posters and episode thumbnails, a mark on watched films (`get_watch_progress`, `set_watched`)
-  - A series' Play carries on: the episode left part-way ("Resume S2 E4 · 12:30"), else the first unwatched one after the last watched ("Play S2 E5"), else the first; the page opens on that season (`lib/watchProgress.ts`)
+- **Multiple player windows** - Settings › Playback › "Allow multiple player windows" (`mpv_multiple_windows`, off by default). With it on, a start while the followed mpv window still plays opens a new mpv beside it instead of replacing it (`MpvPlayer::launch`)
+  - The app follows only the first window: the now-playing bar, the status poll and Stop are about it. `play_channel`, `play_episode_with_season` and `play_series_episodes` return `"main"` or `"extra"`, and an extra start leaves `current_channel` and the dock alone. Once the first window closes, the next start is followed
+  - Extra windows are reaped when closed (on each start and status poll) and all end with the app (`stop_all`, on `RunEvent::Exit` and in `Drop`)
+  - Thanks to @chromozoom for the request (#119)
 
 ### Changed
 
 - **Series: when each episode aired, and quieter season tabs** - an episode shows when it aired (TMDB's `air_date`, else the provider's `releaseDate`; "Airs 3 Dec 2026" for one still to come; `lib/airDate.ts`): under a tile's title, and before the length in the list ("20 Jan 2008 · 58 min")
   - The season tabs are text over an amber underline on a hairline instead of amber pills in a grey bar, and the list/tiles switch beside them has no box
   - Thanks to @RyanBeckett (#99)
-- **Play on a series plays it** - A series' Play (posters, and the banner) opened its page. It now plays where the series' page would carry on (#107's `nextUp`): the episode left part-way, from its position; else the next unwatched; else the first, with the rest of the series queued behind it (`lib/seriesQueue.ts`: into the next seasons, specials only when starting in them, up to 60, each titled "S2 E5 · Name"). Clicking the poster itself still opens the page, and the banner gets **More info** beside Play for that. If the provider fails to answer, the page opens instead
 
 ### Fixed
 

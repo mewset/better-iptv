@@ -666,13 +666,14 @@ export default function DetailView({
             <p className="text-text-muted">Loading episodes…</p>
           ) : (
             <>
-              {/* Text over an amber underline on a hairline, not pills */}
-              <div className="mb-5 flex h-[46px] items-stretch gap-4 border-b border-border">
+              {/* Text over an amber underline on a hairline, not pills. The tabs wrap, so a
+                  series with many seasons shows them all. */}
+              <div className="mb-5 flex min-h-[46px] items-start gap-4 border-b border-border">
                 {seasons.length > 0 && (
                   <div
                     role="tablist"
                     aria-label="Seasons"
-                    className="flex min-w-0 flex-1 gap-[26px] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                    className="flex min-w-0 flex-1 flex-wrap gap-x-[26px]"
                   >
                     {seasons.map((season) => {
                       const active = selectedSeason === season.season_number;
@@ -683,7 +684,7 @@ export default function DetailView({
                           role="tab"
                           aria-selected={active}
                           onClick={() => setSelectedSeason(season.season_number)}
-                          className={`flex shrink-0 items-center whitespace-nowrap border-y-2 border-t-transparent text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                          className={`flex h-[45px] shrink-0 items-center whitespace-nowrap border-y-2 border-t-transparent text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
                             active
                               ? 'border-b-accent font-semibold text-text'
                               : 'border-b-transparent font-medium text-text-muted hover:text-text'
@@ -716,7 +717,7 @@ export default function DetailView({
                 <div
                   role="group"
                   aria-label="Episode layout"
-                  className="flex shrink-0 items-center gap-0.5 self-center"
+                  className="flex h-[45px] shrink-0 items-center gap-0.5"
                 >
                   {(
                     [
