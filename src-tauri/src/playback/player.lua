@@ -853,6 +853,7 @@ local episodes_pos = nil -- the playing entry when the list last drew
 local episodes_need, episodes_need_key = 0, nil -- the panel's rows' height, and what it was worked out for
 local season_menu = false      -- the season list, when the tabs don't fit
 local open_episode = nil       -- the playlist entry whose details are open
+local reveal_episode = false
 
 local DIM = bgr('7D7D7D')
 local SOFT = bgr('BDBDBD')
@@ -942,9 +943,11 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
   local text_x = generic and 100 * s or 126 * s
   local text_w = pw - text_x - 90 * s
   local chars = math.floor(text_w / (21 * s * 0.36))
-  -- The room for rows: below the close button at the top (base scale: it
-  -- sits within 150 of the top), above the controls
-  local avail = h - 120 * base - 150 * base - head - 20 * s
+  -- Keep the panel compact in tall windows and clear of the timeline.
+  local bottom_gap = 176 * base
+  local panel_limit = math.min(690 * s, h - bottom_gap - 150 * base)
+  local avail = panel_limit - head - 20 * s
+  if avail < 56 * s then return end
   -- An open episode always fits whole: its plot is cut to the lines that fit
   local SUB_H, ABOUT_H, LINE_H, PLAY_H = 25 * s, 23 * s, 27 * s, 36 * s
   local max_lines = math.floor((avail - 56 * s - SUB_H - ABOUT_H - PLAY_H - 12 * s) / LINE_H)
@@ -1019,6 +1022,17 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
       end
     end
   end
+  if reveal_episode then
+    for i, ep in ipairs(list) do
+      if ep.open then
+        local first = tops[i] / STEP
+        local last = (tops[i] + ep.h - view_h) / STEP
+        off = math.min(first, math.max(off, last))
+        break
+      end
+    end
+    reveal_episode = false
+  end
   off = math.max(0, math.min(off, max_off))
   col_offset[key] = off
   local scroll_px = off * STEP
@@ -1026,8 +1040,10 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
 
   local ph = head + rows_h + 20 * s
   local px = math.min(w - pw - 30 * base, anchor_x - pw / 2)
-  local py = h - 120 * base - ph
-  if not anchor_hovered and not inside(px, py, pw, ph + 40 * s) then
+  local py = h - bottom_gap - ph
+  local over_panel = inside(px, py, pw, ph)
+  local moving_to_panel = inside(anchor_x - 32 * base, py + ph, 64 * base, bottom_gap - 70 * base)
+  if not anchor_hovered and not over_panel and not moving_to_panel then
     panel = nil
     episodes_season = nil
     episodes_pos = nil
@@ -1120,6 +1136,7 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
     local rx, rw = px, pw
     local hovered = not season_menu and target('episode-' .. ep.idx, rx, ry, rw, ep.h, function()
       open_episode = (open_episode == ep.idx) and -1 or ep.idx
+      reveal_episode = open_episode == ep.idx
       render()
     end)
     -- The playing row is marked by its darker background; how far through
@@ -1270,31 +1287,57 @@ local function credits_start(duration)
   return duration - math.max(150, duration * 0.05)
 end
 
--- "Watch Credits" hides the card for the rest of this episode
-local credits_watched = false
-mp.register_event('file-loaded', function() credits_watched = false end)
+-- Offer to skip the credits once per episode. Expiry only dismisses the offer.
+local credits_prompt_seconds = 10
+local credits_dismissed, credits_elapsed, credits_frame = false, 0, nil
+mp.register_event('file-loaded', function()
+  credits_dismissed, credits_elapsed, credits_frame = false, 0, nil
+end)
 
 local function draw_next_episode_card(ass)
-  -- From the credits on, a button to go on, shown even without the controls
-  if not has_next() or credits_watched then return end
+  if opts.live or credits_dismissed or not has_next() then return end
   local duration = prop('duration', 0)
   local pos = prop('time-pos', 0)
-  if duration < 300 or pos < credits_start(duration) then return end
+  if duration < 300 or pos < credits_start(duration) then
+    credits_elapsed, credits_frame = 0, nil
+    return
+  end
+  if prop('pause', false) or panel or seeking or volume_drag then
+    credits_frame = nil
+    return
+  end
+
   local bw, bh = 232 * s, 52 * s
-  local bx, by = w - bw - 80 * s, h - (visible and 244 or 108) * s
+  local bx, by = w - bw - 80 * s, h - (visible and 236 or 108) * s
+  local cw, gap = 172 * s, 16 * s
+  local cx = bx - cw - gap
+  local now = mp.get_time()
+  local over_actions = inside(cx, by, cw + gap + bw, bh)
+  if credits_frame and not over_actions then
+    credits_elapsed = credits_elapsed + now - credits_frame
+  end
+  credits_frame = now
+  if credits_elapsed >= credits_prompt_seconds then
+    credits_dismissed = true
+    return
+  end
+
   local hovered = target('next-card', bx, by, bw, bh, function() mp.command('playlist-next') end)
   rounded(ass, bx, by, bw, bh, 8 * s, hovered and WHITE or ACCENT)
-  icon(ass, bx + 18 * s, by + bh / 2 - 13 * s, 26 * s, ICONS.next, ON_ACCENT)
-  text(ass, bx + 54 * s, by + bh / 2, 'Next Episode', 26 * s, ON_ACCENT, 4, true)
-  -- Beside it, as quiet as a secondary button: keep watching the credits
-  local cw = 186 * s
-  local cx = bx - cw - 16 * s
+  local track = bw - 20 * s
+  local tx, ty = bx + 10 * s, by + bh - 7 * s
+  rect(ass, tx, ty, track, 3 * s, ON_ACCENT, 'B0')
+  rect(ass, tx, ty, track * (1 - credits_elapsed / credits_prompt_seconds), 3 * s, ON_ACCENT, '30')
+  icon(ass, bx + 24 * s, by + bh / 2 - 15 * s, 26 * s, ICONS.next, ON_ACCENT)
+  text(ass, bx + 60 * s, by + bh / 2 - 2 * s, 'Next Episode', 26 * s, ON_ACCENT, 4, true)
+
   local stay = target('watch-credits', cx, by, cw, bh, function()
-    credits_watched = true
+    credits_dismissed = true
     render()
   end)
-  text(ass, cx + cw / 2 + s, by + bh / 2 + s, 'Watch Credits', 25 * s, '000000', 5, true)
-  text(ass, cx + cw / 2, by + bh / 2, 'Watch Credits', 25 * s, stay and ACCENT or WHITE, 5, true)
+  text(ass, bx - gap + s, by + bh / 2 - s, 'Watch Credits', 25 * s, '000000', 6, true)
+  text(ass, bx - gap, by + bh / 2 - 2 * s, 'Watch Credits', 25 * s, stay and ACCENT or WHITE, 6, true)
+  if not over_actions then render() end
 end
 
 ---------------------------------------------------------------------------
@@ -1444,7 +1487,7 @@ local function draw_now()
     if panel == 'episodes' then draw_episodes_panel(ass, episodes_x, episodes_hover) end
   end
 
-  if not opts.live and not prop('pause', false) then draw_next_episode_card(ass) end
+  draw_next_episode_card(ass)
 
   if not (visible and preview_wanted) then preview_hide() end
   sync_wheel()
