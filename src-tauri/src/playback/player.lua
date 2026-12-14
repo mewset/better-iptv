@@ -526,11 +526,8 @@ local function draw_title(ass, x, cy)
     if #str <= n then return str end
     return str:sub(1, n - 1):gsub('[\128-\191]*$', ''):gsub('%s+$', '') .. '…'
   end
-  if se and opts.series ~= '' then
-    -- "Series  S2:E5  Name": the series bold, the rest lighter
-    local ass_text = string.format('{\\fn%s\\fs%d\\b1\\1c&H%s&}%s{\\b0\\1c&H%s&}   %s   %s', opts.font, 32 * s,
-      WHITE, esc(short(opts.series, 32)), GREY, se, esc(short(name, 40)))
-    event(ass, cx, cy, WHITE, '00', ass_text, 5)
+  if se and name == '' then
+    text(ass, cx, cy, se, 32 * s, WHITE, 5, true)
   elseif se then
     event(ass, cx, cy, WHITE, '00', string.format('{\\fn%s\\fs%d\\b1}%s{\\b0\\1c&H%s&}   %s', opts.font,
       32 * s, se, GREY, esc(short(name, 48))), 5)
@@ -855,6 +852,7 @@ end)
 
 local episodes_season = nil -- the season shown, while the panel is open
 local episodes_pos = nil -- the playing entry when the list last drew
+local episodes_need, episodes_need_key = 0, nil -- the panel's rows' height, and what it was worked out for
 local season_menu = false      -- the season list, when the tabs don't fit
 local open_episode = nil       -- the playlist entry whose details are open
 
@@ -928,7 +926,7 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
   local list = by_season[episodes_season]
 
   local pw = 640 * s
-  local head = 118 * s
+  local head = 134 * s
   local text_x = generic and 100 * s or 126 * s
   local text_w = pw - text_x - 90 * s
   local chars = math.floor(text_w / (21 * s * 0.36))
@@ -940,6 +938,40 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
   local max_lines = math.floor((avail - 56 * s - SUB_H - ABOUT_H - PLAY_H - 12 * s) / LINE_H)
   max_lines = math.max(1, math.min(6, max_lines))
 
+  -- A row's height: taller for the playing one (its time left) and when open
+  local function row_height(ep, open, current, lines)
+    local hgt = 56 * s
+    if current or open then hgt = hgt + SUB_H end
+    if open then
+      if ep.about then hgt = hgt + ABOUT_H end
+      hgt = hgt + lines * LINE_H + (lines > 0 and 4 * s or 0)
+      if not current then hgt = hgt + PLAY_H end
+      hgt = hgt + 8 * s
+    end
+    return hgt
+  end
+
+  -- The panel keeps one height while it is open: the most any season needs
+  -- with any one episode open (up to the room there is). Sized to the
+  -- season shown, it shrank going to a shorter season, the tabs moved out
+  -- from under the pointer, and the panel closed
+  local need_key = table.concat({ w, h, count, pos }, ':')
+  if episodes_need_key ~= need_key then
+    local most = 0
+    for _, season in ipairs(seasons) do
+      local closed, extra = 0, 0
+      for _, ep in ipairs(by_season[season]) do
+        local current = ep.idx == pos
+        local shut = row_height(ep, false, current, 0)
+        closed = closed + shut
+        local lines = ep.plot and #wrap(ep.plot, chars, max_lines) or 0
+        extra = math.max(extra, row_height(ep, true, current, lines) - shut)
+      end
+      most = math.max(most, closed + extra)
+    end
+    episodes_need, episodes_need_key = most, need_key
+  end
+
   -- Each episode's state, and its row's height (taller when open)
   local watched_count = 0
   for _, ep in ipairs(list) do
@@ -948,15 +980,7 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
     if ep.watched and not ep.current then watched_count = watched_count + 1 end
     ep.open = ep.idx == open_episode
     ep.lines = (ep.open and ep.plot) and wrap(ep.plot, chars, max_lines) or {}
-    local hgt = 56 * s
-    if ep.current or ep.open then hgt = hgt + SUB_H end
-    if ep.open then
-      if ep.about then hgt = hgt + ABOUT_H end
-      hgt = hgt + #ep.lines * LINE_H + (#ep.lines > 0 and 4 * s or 0)
-      if not ep.current then hgt = hgt + PLAY_H end
-      hgt = hgt + 8 * s
-    end
-    ep.h = hgt
+    ep.h = row_height(ep, ep.open, ep.current, #ep.lines)
   end
 
   -- The list scrolls by pixels in a fixed window: as tall as the season,
@@ -966,7 +990,7 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
     tops[i] = content
     content = content + ep.h
   end
-  local view_h = math.min(content, avail)
+  local view_h = math.min(math.max(content, episodes_need), avail)
   local STEP = 48 * s
   local max_off = math.max(0, (content - view_h) / STEP)
   local key = 'episodes-' .. episodes_season
@@ -1004,21 +1028,33 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
 
   -- Header: the series, how far through the season, and a strip of it
   local series = opts.series ~= '' and opts.series or 'Episodes'
-  text(ass, px + 28 * s, py + 36 * s, series, 30 * s, WHITE, 4, true)
+  local left, right = px + 28 * s, px + pw - 28 * s
   local summary = watched_count .. ' of ' .. #list .. ' watched'
-  text(ass, px + pw - 28 * s, py + 28 * s, summary, 19 * s, GREY, 6, false)
-  local segs = math.min(#list, 24)
-  local sw, sg = 22 * s, 4 * s
-  local sx = px + pw - 28 * s - segs * (sw + sg) + sg
-  for k = 1, segs do
-    local ep = list[k]
-    local x = sx + (k - 1) * (sw + sg)
-    rect(ass, x, py + 46 * s, sw, 5 * s, ep.watched and not ep.current and BUFFERED or TRACK)
-    if ep.current then rect(ass, x, py + 46 * s, sw * math.min(1, ep.frac), 5 * s, ACCENT) end
+  clip_box = { math.floor(left), math.floor(py), math.floor(right - #summary * 10 * s), math.ceil(py + 50 * s) }
+  text(ass, left, py + 28 * s, series, 30 * s, WHITE, 4, true)
+  clip_box = nil
+  text(ass, right, py + 28 * s, summary, 19 * s, GREY, 6, false)
+
+  -- Fit the whole season between the header margins. Drop gaps when
+  -- individual episodes would be too narrow to distinguish.
+  local width = right - left
+  local gap = math.min(4 * s, width / #list / 5)
+  if gap < 1 then gap = 0 end
+  local pitch = (width + gap) / #list
+  local y = py + 52 * s
+  if gap == 0 then rect(ass, left, y, width, 5 * s, TRACK) end
+  for k, ep in ipairs(list) do
+    local x = left + (k - 1) * pitch
+    if ep.watched and not ep.current then
+      rect(ass, x, y, pitch - gap, 5 * s, BUFFERED)
+    elseif gap > 0 then
+      rect(ass, x, y, pitch - gap, 5 * s, TRACK)
+    end
+    if ep.current then rect(ass, x, y, (pitch - gap) * math.min(1, ep.frac), 5 * s, ACCENT) end
   end
 
   -- Season tabs (with their episode counts), or a list when they don't fit
-  local ty = py + 82 * s
+  local ty = py + 94 * s
   local function label_of(season, short)
     if season == 0 then return short and 'Sp' or 'Specials' end
     return (short and 'S' or 'Season ') .. season
@@ -1054,6 +1090,7 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
     local mx, my, mw = px + 28 * s, ty - 22 * s, 240 * s
     local hovered = target('season-menu', mx, my, mw, 44 * s, function()
       season_menu = not season_menu
+      col_offset.seasons = nil
       render()
     end)
     rounded(ass, mx, my, mw, 44 * s, 4 * s, hovered and '505050' or '3A3A3A')
@@ -1172,10 +1209,26 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
   if season_menu and #seasons > 1 then
     local item = 52 * s
     local mx, my, mw = px + 28 * s, ty + 26 * s, 240 * s
-    local n = math.min(#seasons, 10)
+    local n = math.min(#seasons, 10, math.max(1, math.floor((py + ph - my - 12 * s) / item)))
+    local first = col_offset.seasons
+    if not first then
+      for i, season in ipairs(seasons) do
+        if season == episodes_season then first = i - 1 - math.floor(n / 2) end
+      end
+    end
+    first = math.max(0, math.min(first or 0, #seasons - n))
+    col_offset.seasons = first
     rounded(ass, mx, my, mw, n * item + 12 * s, 4 * s, '1E1E1E')
+    if n < #seasons then
+      -- Give the menu priority over the episode list underneath.
+      table.insert(scroll_regions, 1, { x = mx, y = my, w = mw, h = n * item + 12 * s,
+        key = 'seasons', max = #seasons - n, step = 1 })
+      local track = n * item
+      local thumb = math.max(12 * s, track * n / #seasons)
+      rect(ass, mx + mw - 7 * s, my + 6 * s + (track - thumb) * first / (#seasons - n), 4 * s, thumb, GREY)
+    end
     for k = 1, n do
-      local season = seasons[k]
+      local season = seasons[first + k]
       local iy2 = my + 6 * s + (k - 1) * item
       local over = target('season-pick-' .. season, mx, iy2, mw, item, function()
         episodes_season = season
@@ -1243,7 +1296,7 @@ local wheel_bound = false
 local function scroll_at_mouse(delta)
   for _, r in ipairs(scroll_regions) do
     if inside(r.x, r.y, r.w, r.h) then
-      col_offset[r.key] = math.max(0, math.min((col_offset[r.key] or 0) + delta, r.max))
+      col_offset[r.key] = math.max(0, math.min((col_offset[r.key] or 0) + delta * (r.step or 2), r.max))
       render()
       return true
     end
@@ -1254,8 +1307,8 @@ end
 function sync_wheel()
   local want = #scroll_regions > 0
   if want and not wheel_bound then
-    mp.add_forced_key_binding('WHEEL_UP', 'biptv-wheel-up', function() scroll_at_mouse(-2) end)
-    mp.add_forced_key_binding('WHEEL_DOWN', 'biptv-wheel-down', function() scroll_at_mouse(2) end)
+    mp.add_forced_key_binding('WHEEL_UP', 'biptv-wheel-up', function() scroll_at_mouse(-1) end)
+    mp.add_forced_key_binding('WHEEL_DOWN', 'biptv-wheel-down', function() scroll_at_mouse(1) end)
     wheel_bound = true
   elseif not want and wheel_bound then
     mp.remove_key_binding('biptv-wheel-up')
