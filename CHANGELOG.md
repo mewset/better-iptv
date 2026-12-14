@@ -5,8 +5,18 @@ This file is a developer-changelog, aimed towards development changes.
 
 ## Unreleased
 
+### Added
+
+- **New episodes in series you're watching** - For series with watch progress (#107) whose final episode isn't watched, `useNewEpisodeCheck` asks the provider for the episode list a minute after start-up and every 6 hours, one series at a time (`lib/seriesInfo.ts`, the same loader the detail view uses). Episodes not in the list the viewer last saw on the series' page, and not watched, are new (`lib/newEpisodes.ts`); a series first checked only has its list remembered, so nothing floods in. Posters show "2 NEW", and the series' page tags them NEW for that visit, which marks the list seen. The seen lists live in the progress store, kept in localStorage
+- **Watch progress: resume, watched marks and next up** - The app did not know what had been watched (`watch_history` exists but nothing writes it). Now:
+  - MPV is started with `--input-ipc-server` (a socket per app process; a named pipe on Windows). While a film or episodes play, a background task asks it every 5 s for `time-pos`, `duration` and `playlist-pos` (`playback::ipc`) and saves the position per film and episode in `watch_progress` (keyed by channel and episode id, '' for a film; rows go with their channel). Before MPV is replaced or stopped from the app the position is saved once more. Less than 30 s in is not kept; past 90 % counts as watched, and so does an episode MPV moves on from
+  - Resume: `play_channel`, `play_episode_with_season` (which also takes the series' channel id) and `play_series_episodes` take `start_secs`, passed to MPV as a per-file option (`--{ --start=N url --}`) so the rest of a queue still starts at the beginning. A film picks up where it was left; the detail page says "Resume from 42:10", with "Start over" and the time left
+  - Watched marks: a toggle on a film's page and on each episode row, "Mark season watched", progress bars on posters and episode thumbnails, a mark on watched films (`get_watch_progress`, `set_watched`)
+  - A series' Play carries on: the episode left part-way ("Resume S2 E4 · 12:30"), else the first unwatched one after the last watched ("Play S2 E5"), else the first; the page opens on that season (`lib/watchProgress.ts`)
+
 ### Fixed
 
+- **Watch progress: only moving on to the next episode marks one watched** - The recorder marked every episode between the last playlist entry and the current one watched, so a jump (from the player's episode list, or MPV first reporting the top of a playlist that starts further in) could mark episodes nobody watched. Now only an advance of exactly one entry (the episode ended, or Next) marks the one left (`progress::step`)
 - **Series: a long-running series shows all its seasons** - the season tabs in `DetailView` were one row that scrolled sideways with its scrollbar hidden, so nothing showed that there were more: 12 of 34 seasons were visible in a 1280 px window. The tabs now wrap onto more rows
 
 ## [3.5.0] - 2026-12-06
