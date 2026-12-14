@@ -6,8 +6,22 @@ A simple overview of new features and improvements.
 
 ## Unreleased
 
+### New Features
+
+- Better IPTV remembers what you watch: films and episodes resume where you left off, watched ones get a mark (or mark them yourself, a whole season at once), and a series' Play button carries on with the next episode
+- A new player: Netflix-style controls with a timeline that previews frames, episode list, audio & subtitles and settings panels, a Next Episode button, and N / Shift+N for the next or previous episode
+
+### Improvements
+
+- The player's episode list shows every season with a season picker, earlier episodes included, and each episode's progress; choosing one resumes it
+- Long lists in the player (many subtitle languages) scroll instead of running off the screen
+- The TV guide's programme card and the now-playing bar look the same, so pressing Watch now just turns play into pause; the bar shows the programme's description
+- A clearer now-playing bar: poster, episode and series, progress and time left, play/pause, and a click to bring the player to the front
+
 ### Fixes
 
+- The player shows the film's or channel's name instead of the stream's file name, and on live TV what's on now
+- Skipping around in the player's episode list no longer marks the episodes in between as watched
 - Fixed series with many seasons not showing all of them
 
 ## Version 3.5.0 (December 6, 2026)

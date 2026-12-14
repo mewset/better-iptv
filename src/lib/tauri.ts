@@ -14,9 +14,12 @@ export async function checkMpvInstalled(): Promise<boolean> {
  */
 export type PlayerWindow = 'main' | 'extra';
 
-/** Plays a channel by id; the backend looks up its stream URL. */
-export async function playChannel(channelId: number): Promise<PlayerWindow> {
-  return await invoke('play_channel', { channelId });
+/** Play a channel; a film can start `startSecs` in (resuming). */
+export async function playChannel(channelId: number, startSecs?: number): Promise<PlayerWindow> {
+  return await invoke(
+    'play_channel',
+    startSecs === undefined ? { channelId } : { channelId, startSecs }
+  );
 }
 
 export async function stopPlayback(): Promise<void> {
@@ -166,13 +169,21 @@ export async function playEpisodeWithSeason(
   serverUrl: string,
   username: string,
   password: string,
-  episodes: PlaylistEpisode[]
+  episodes: PlaylistEpisode[],
+  seriesChannelId?: number,
+  startSecs?: number,
+  /** The episode in `episodes` to start at (the whole series is queued) */
+  startIndex?: number
 ): Promise<PlayerWindow> {
   return await invoke('play_episode_with_season', {
     serverUrl,
     username,
     password,
     episodes,
+    // Left out when unknown, so older payloads stay as they were
+    ...(seriesChannelId === undefined ? {} : { seriesChannelId }),
+    ...(startSecs === undefined ? {} : { startSecs }),
+    ...(startIndex === undefined || startIndex === 0 ? {} : { startIndex }),
   });
 }
 
@@ -182,8 +193,66 @@ export async function getLocalSeriesInfo(channelId: number): Promise<SeriesInfo>
 }
 
 /** Queue stored M3U episodes in MPV, in the order given. */
-export async function playSeriesEpisodes(episodeIds: number[]): Promise<PlayerWindow> {
-  return await invoke('play_series_episodes', { episodeIds });
+export async function playSeriesEpisodes(
+  episodeIds: number[],
+  startSecs?: number,
+  /** The episode in `episodeIds` to start at (the whole series is queued) */
+  startIndex?: number
+): Promise<PlayerWindow> {
+  return await invoke('play_series_episodes', {
+    episodeIds,
+    ...(startSecs === undefined ? {} : { startSecs }),
+    ...(startIndex === undefined || startIndex === 0 ? {} : { startIndex }),
+  });
+}
+
+/** Whether the player is paused; null without a player. */
+export async function playerPaused(): Promise<boolean | null> {
+  return await invoke('player_paused');
+}
+
+/** Pause or resume the player. */
+export async function playerSetPaused(paused: boolean): Promise<boolean> {
+  return await invoke('player_set_paused', { paused });
+}
+
+/** Bring the player window to the front. */
+export async function showPlayer(): Promise<void> {
+  await invoke('show_player');
+}
+
+/** What a live channel shows now, for the player's controls; '' clears it. */
+export async function playerSetProgramme(title: string): Promise<boolean> {
+  return await invoke('player_set_programme', { title });
+}
+
+// ========== Watch progress ==========
+
+/** Where a film or an episode was left. */
+export interface WatchProgress {
+  /** The film, or the series. */
+  channel_id: number;
+  /** The episode's id; '' for a film. */
+  episode_id: string;
+  position_secs: number;
+  duration_secs: number;
+  watched: boolean;
+  /** Seconds since the epoch. */
+  updated_at: number;
+}
+
+/** Every title with progress in a profile, most recently watched first. */
+export async function getWatchProgress(playlistId: number): Promise<WatchProgress[]> {
+  return await invoke('get_watch_progress', { playlistId });
+}
+
+/** Mark a film (no episode) or an episode watched, or forget its progress. */
+export async function setWatched(
+  channelId: number,
+  episodeId: string | null,
+  watched: boolean
+): Promise<void> {
+  await invoke('set_watched', { channelId, episodeId, watched });
 }
 
 // ========== Settings Commands ==========
