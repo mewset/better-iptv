@@ -1,6 +1,7 @@
 use crate::commands::with_db;
 use crate::db::queries;
 use crate::error::AppError;
+use crate::playback::mpv::PlayerWindow;
 use crate::playback::{self, PlaybackSettings};
 use crate::state::{AppState, CurrentChannel};
 use log::info;
@@ -17,6 +18,7 @@ const MPV_SETTING_KEYS: &[&str] = &[
     "mpv_start_volume",
     "playlist_user_agent_mode",
     "playlist_user_agent_custom",
+    "mpv_multiple_windows",
 ];
 
 /// Build playback settings from database settings
@@ -47,6 +49,9 @@ pub fn build_playback_options(
     let cache_secs = settings
         .get("mpv_cache_secs")
         .and_then(|s| s.parse::<u32>().ok());
+    let multiple_windows = settings
+        .get("mpv_multiple_windows")
+        .is_some_and(|s| s == "true");
     let start_volume = settings
         .get("mpv_start_volume")
         .and_then(|s| s.parse::<u32>().ok());
@@ -69,6 +74,7 @@ pub fn build_playback_options(
         cache_secs,
         start_volume,
         user_agent: Some(user_agent),
+        multiple_windows,
     })
 }
 
@@ -80,8 +86,12 @@ pub async fn check_mpv_installed() -> Result<bool, AppError> {
 #[tauri::command]
 /// Plays a channel from the database. The frontend sends only the id: the
 /// stream URL never leaves the backend, so the webview cannot hand MPV an
-/// address of its own.
-pub async fn play_channel(state: State<'_, AppState>, channel_id: i64) -> Result<(), AppError> {
+/// address of its own. An extra window (multiple windows allowed, another
+/// one playing) leaves what the app shows as playing alone.
+pub async fn play_channel(
+    state: State<'_, AppState>,
+    channel_id: i64,
+) -> Result<PlayerWindow, AppError> {
     let (channel, settings) = with_db(&state.pool, move |conn| {
         let channel = queries::get_channel_by_id(conn, channel_id)?
             .ok_or(AppError::ChannelNotFound(channel_id))?;
@@ -90,16 +100,19 @@ pub async fn play_channel(state: State<'_, AppState>, channel_id: i64) -> Result
     })
     .await?;
 
-    playback::play_stream(state.mpv_player.clone(), channel.url.clone(), settings).await?;
+    let window =
+        playback::play_stream(state.mpv_player.clone(), channel.url.clone(), settings).await?;
 
-    *state.current_channel.write().await = Some(CurrentChannel::from_channel(&channel));
+    if window == PlayerWindow::Main {
+        *state.current_channel.write().await = Some(CurrentChannel::from_channel(&channel));
+    }
 
     info!(
-        "Playing channel: {} ({})",
-        channel.name, channel.content_type
+        "Playing channel: {} ({}) in the {:?} window",
+        channel.name, channel.content_type, window
     );
 
-    Ok(())
+    Ok(window)
 }
 
 #[tauri::command]

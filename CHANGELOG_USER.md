@@ -8,12 +8,22 @@ A simple overview of new features and improvements.
 
 ### New Features
 
-- Added search on Home
-- Added a setting to hide the cast on movie and series pages
-- Added a tile view for a series' episodes
 - The TV guide and Live TV have a category sidebar: your pinned categories, then the rest grouped (by country, year and kind) with channel counts; hide it with [ and the active category stays shown in the bar
 - The TV guide greys out days your guide has no listings for yet
 - Movies and Series have a new bar: genres along the top, a categories panel, a 4K switch and 4K badges on posters
+
+### Fixes
+
+- Fixed series with many seasons not showing all of them
+
+## Version 3.5.0 (December 6, 2026)
+
+### New Features
+
+- Added search on Home
+- Added a setting to hide the cast on movie and series pages
+- Added a tile view for a series' episodes
+- Added a setting that lets you watch several channels at once, each in its own player window (Issue: #119)
 
 ### Improvements
 
@@ -27,6 +37,7 @@ A simple overview of new features and improvements.
 ### Thanks
 
 - **@RyanBeckett** for search on Home, search results split by type, a tile view for episodes, a setting to hide the cast, and artwork for titles named in another language (#99, #101, #108, #116, #117)
+- **@chromozoom** for suggesting several channels at once in separate windows (Issue: #119)
 
 ## Version 3.4.0 (November 17, 2026)
 

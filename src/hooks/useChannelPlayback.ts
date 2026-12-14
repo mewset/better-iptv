@@ -115,9 +115,13 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
 
       if (!beginPlaybackStart()) return;
       try {
-        await tauriPlayChannel(channel.id);
-        setCurrentChannel(channel);
-        setIsPlaying(true);
+        const opened = await tauriPlayChannel(channel.id);
+        // An extra window is the viewer's to handle in mpv: the dock stays
+        // on the window the app follows.
+        if (opened === 'main') {
+          setCurrentChannel(channel);
+          setIsPlaying(true);
+        }
       } catch (err) {
         logger.error('Failed to play channel:', err);
         showToast(`Couldn't start ${channel.name}: ${errorText(err)}`);
@@ -148,14 +152,16 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
         // The rest of the season when known, otherwise just this episode;
         // the backend builds the stream URLs either way.
         const season = remainingEpisodes !== undefined && remainingEpisodes.length > 0;
-        await playEpisodeWithSeason(
+        const opened = await playEpisodeWithSeason(
           playlist.url,
           playlist.xtream_username,
           playlist.xtream_password,
           season ? remainingEpisodes : [{ id: episodeId, title, extension }]
         );
-        setCurrentChannel(episodeChannel(title));
-        setIsPlaying(true);
+        if (opened === 'main') {
+          setCurrentChannel(episodeChannel(title));
+          setIsPlaying(true);
+        }
       } catch (err) {
         logger.error('Failed to play episode:', err);
         showToast(`Couldn't start ${title}: ${errorText(err)}`);
@@ -172,9 +178,11 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
     async (episodeIds: number[], title: string) => {
       if (!beginPlaybackStart()) return;
       try {
-        await playSeriesEpisodes(episodeIds);
-        setCurrentChannel(episodeChannel(title));
-        setIsPlaying(true);
+        const opened = await playSeriesEpisodes(episodeIds);
+        if (opened === 'main') {
+          setCurrentChannel(episodeChannel(title));
+          setIsPlaying(true);
+        }
       } catch (err) {
         logger.error('Failed to play local episodes:', err);
         showToast(`Couldn't start ${title}: ${errorText(err)}`);
