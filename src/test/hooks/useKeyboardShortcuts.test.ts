@@ -7,7 +7,7 @@ import type { Channel } from '../../types';
 
 vi.mock('../../lib/tauri', () => ({
   stopPlayback: vi.fn(async () => {}),
-  playChannel: vi.fn(async () => {}),
+  playChannel: vi.fn(async () => 'main' as const),
 }));
 
 const channel = { id: 1, name: 'SVT1', content_type: 'live' } as Channel;

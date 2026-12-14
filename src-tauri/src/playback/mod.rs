@@ -5,7 +5,7 @@ pub mod player;
 pub mod progress;
 
 use crate::error::AppError;
-use mpv::{MpvPlaybackOptions, MpvPlayer, PlaybackStatus};
+use mpv::{MpvPlaybackOptions, MpvPlayer, PlaybackStatus, PlayerWindow};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Gives the player the app's controls (`player`). Without them (the script
@@ -37,6 +37,9 @@ pub struct PlaybackSettings {
     pub start_secs: Option<f64>,
     /// More MPV arguments (a series' playlist, `episodes`).
     pub extra_args: Vec<String>,
+    /// Not an mpv option: whether a start may open a window beside the one
+    /// playing instead of replacing it (Settings → Playback).
+    pub multiple_windows: bool,
 }
 
 impl PlaybackSettings {
@@ -75,10 +78,10 @@ fn lock_player(player: &SharedPlayer) -> Result<MutexGuard<'_, MpvPlayer>, AppEr
 pub async fn play_prepared(
     player: SharedPlayer,
     settings: PlaybackSettings,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     tokio::task::spawn_blocking(move || {
         let mut mpv = lock_player(&player)?;
-        mpv.play_prepared(&settings.as_options())
+        mpv.play_prepared(&settings.as_options(), settings.multiple_windows)
             .map_err(mpv_failure)
     })
     .await?
@@ -92,7 +95,7 @@ pub async fn play_episodes(
     mut settings: PlaybackSettings,
     start: usize,
     guide: Vec<episodes::GuideEntry>,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     for (i, (_, url)) in entries.iter().enumerate() {
         if !mpv::is_playable_url(url) {
             return Err(AppError::Mpv(format!(
@@ -128,10 +131,10 @@ pub async fn play_stream(
     player: SharedPlayer,
     url: String,
     settings: PlaybackSettings,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     tokio::task::spawn_blocking(move || {
         let mut mpv = lock_player(&player)?;
-        mpv.play_stream(&url, &settings.as_options())
+        mpv.play_stream(&url, &settings.as_options(), settings.multiple_windows)
             .map_err(mpv_failure)
     })
     .await?
@@ -143,16 +146,21 @@ pub async fn play_playlist(
     urls: Vec<String>,
     titles: Vec<String>,
     settings: PlaybackSettings,
-) -> Result<(), AppError> {
+) -> Result<PlayerWindow, AppError> {
     tokio::task::spawn_blocking(move || {
         let mut mpv = lock_player(&player)?;
-        mpv.play_playlist(&urls, &titles, &settings.as_options())
-            .map_err(mpv_failure)
+        mpv.play_playlist(
+            &urls,
+            &titles,
+            &settings.as_options(),
+            settings.multiple_windows,
+        )
+        .map_err(mpv_failure)
     })
     .await?
 }
 
-/// Kill the running MPV process, if any.
+/// Kill the followed MPV process, if any. Extra windows play on.
 pub async fn stop(player: SharedPlayer) -> Result<(), AppError> {
     tokio::task::spawn_blocking(move || {
         let mut mpv = lock_player(&player)?;
@@ -261,6 +269,7 @@ mod tests {
             user_agent: None,
             start_secs: None,
             extra_args: Vec::new(),
+            multiple_windows: false,
         }
     }
 

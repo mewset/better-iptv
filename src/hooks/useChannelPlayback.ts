@@ -166,12 +166,14 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
           channel.content_type === 'vod'
             ? resumeSecs(useProgressStore.getState().index.byKey.get(progressKey(channel.id)))
             : undefined;
-        await tauriPlayChannel(channel.id, start);
-        setCurrentChannel(channel);
-        useNowPlayingStore
-          .getState()
-          .setInfo({ kind: channel.content_type === 'live' ? 'live' : 'film', channel });
-        setIsPlaying(true);
+        const opened = await tauriPlayChannel(channel.id, start);
+        if (opened === 'main') {
+          setCurrentChannel(channel);
+          useNowPlayingStore
+            .getState()
+            .setInfo({ kind: channel.content_type === 'live' ? 'live' : 'film', channel });
+          setIsPlaying(true);
+        }
       } catch (err) {
         logger.error('Failed to play channel:', err);
         showToast(`Couldn't start ${channel.name}: ${errorText(err)}`);
@@ -205,7 +207,7 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
         // The rest of the season when known, otherwise just this episode;
         // the backend builds the stream URLs either way.
         const season = remainingEpisodes !== undefined && remainingEpisodes.length > 0;
-        await playEpisodeWithSeason(
+        const opened = await playEpisodeWithSeason(
           playlist.url,
           playlist.xtream_username,
           playlist.xtream_password,
@@ -214,13 +216,15 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
           startSecs,
           season ? startIndex : undefined
         );
-        setCurrentChannel(episodeChannel(title));
-        // The bar's queue starts at the episode playing
-        recordEpisodes(
-          seriesChannelId,
-          season ? remainingEpisodes.slice(startIndex ?? 0) : [{ id: episodeId, title }]
-        );
-        setIsPlaying(true);
+        if (opened === 'main') {
+          setCurrentChannel(episodeChannel(title));
+          // The bar's queue starts at the episode playing
+          recordEpisodes(
+            seriesChannelId,
+            season ? remainingEpisodes.slice(startIndex ?? 0) : [{ id: episodeId, title }]
+          );
+          setIsPlaying(true);
+        }
       } catch (err) {
         logger.error('Failed to play episode:', err);
         showToast(`Couldn't start ${title}: ${errorText(err)}`);
@@ -244,10 +248,12 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
     ) => {
       if (!beginPlaybackStart()) return;
       try {
-        await playSeriesEpisodes(episodeIds, startSecs, startIndex);
-        setCurrentChannel(episodeChannel(title));
-        recordEpisodes(seriesChannelId, queue?.slice(startIndex ?? 0));
-        setIsPlaying(true);
+        const opened = await playSeriesEpisodes(episodeIds, startSecs, startIndex);
+        if (opened === 'main') {
+          setCurrentChannel(episodeChannel(title));
+          recordEpisodes(seriesChannelId, queue?.slice(startIndex ?? 0));
+          setIsPlaying(true);
+        }
       } catch (err) {
         logger.error('Failed to play local episodes:', err);
         showToast(`Couldn't start ${title}: ${errorText(err)}`);
