@@ -66,7 +66,7 @@ fn validate_stream_url(url: &str) -> Result<()> {
 
 /// Get the path to MPV executable
 ///
-/// On Windows, checks for bundled MPV first, then falls back to system PATH.
+/// On macOS, looks on PATH and then in the Homebrew and MacPorts folders. On Linux, uses PATH.
 /// On macOS/Linux, uses system MPV only.
 fn get_mpv_path() -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -89,11 +89,34 @@ fn get_mpv_path() -> PathBuf {
         PathBuf::from("mpv.exe")
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        // macOS and Linux: Use system MPV only
+        find_mpv_macos(std::env::var_os("PATH").as_deref(), |path| path.is_file())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
         PathBuf::from("mpv")
     }
+}
+
+/// Where Homebrew (Apple Silicon, then Intel) and MacPorts put `mpv`.
+#[cfg(any(target_os = "macos", test))]
+const MACOS_MPV_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
+
+/// The `mpv` to start on macOS: the first one on `path`, else the first one in the package
+/// managers' folders, else a bare `mpv`, whose spawn then fails as not installed. An app opened
+/// from Finder gets a PATH without the package managers' folders, so a Homebrew mpv is only
+/// found on PATH when the app was started from a terminal (#122).
+#[cfg(any(target_os = "macos", test))]
+fn find_mpv_macos(path: Option<&OsStr>, is_file: impl Fn(&std::path::Path) -> bool) -> PathBuf {
+    let on_path = path.into_iter().flat_map(std::env::split_paths);
+    let known = MACOS_MPV_DIRS.iter().map(PathBuf::from);
+    on_path
+        .chain(known)
+        .map(|dir| dir.join("mpv"))
+        .find(|candidate| is_file(candidate))
+        .unwrap_or_else(|| PathBuf::from("mpv"))
 }
 
 /// The command that starts MPV. An AppImage's AppRun points `LD_LIBRARY_PATH` and the GTK/GIO
@@ -536,6 +559,47 @@ impl Drop for MpvPlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mpv_found_with(path: Option<&str>, files: &[&str]) -> PathBuf {
+        find_mpv_macos(path.map(OsStr::new), |p| {
+            files.iter().any(|f| p == std::path::Path::new(f))
+        })
+    }
+
+    #[test]
+    fn macos_mpv_on_path_wins() {
+        let found = mpv_found_with(
+            Some("/usr/bin:/custom/bin"),
+            &["/custom/bin/mpv", "/opt/homebrew/bin/mpv"],
+        );
+        assert_eq!(found, PathBuf::from("/custom/bin/mpv"));
+    }
+
+    #[test]
+    fn macos_finder_path_falls_back_to_homebrew() {
+        // the PATH an app opened from Finder gets
+        let finder = Some("/usr/bin:/bin:/usr/sbin:/sbin");
+        assert_eq!(
+            mpv_found_with(finder, &["/opt/homebrew/bin/mpv"]),
+            PathBuf::from("/opt/homebrew/bin/mpv")
+        );
+        assert_eq!(
+            mpv_found_with(finder, &["/usr/local/bin/mpv"]),
+            PathBuf::from("/usr/local/bin/mpv")
+        );
+        assert_eq!(
+            mpv_found_with(None, &["/opt/local/bin/mpv"]),
+            PathBuf::from("/opt/local/bin/mpv")
+        );
+    }
+
+    #[test]
+    fn macos_without_any_mpv_stays_bare() {
+        assert_eq!(
+            mpv_found_with(Some("/usr/bin:/bin"), &[]),
+            PathBuf::from("mpv")
+        );
+    }
 
     fn env_changes(appdir: &str, vars: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
         env_without_appdir(

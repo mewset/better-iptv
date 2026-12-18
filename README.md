@@ -307,7 +307,7 @@ Delete `better-ip-tv.db` from the data folder below and add your playlist again.
 
 - Linux: `chmod +x` the AppImage. A white window or an `EGL_BAD_PARAMETER` crash means you want the `-arch` AppImage (see Installation)
 - Windows: check that Windows Defender did not quarantine it
-- macOS: allow the app under System Settings → Privacy & Security
+- macOS: allow the app under System Settings → Privacy & Security. If macOS only offers to move it to the Trash, run `xattr -dr com.apple.quarantine "/Applications/Better IPTV.app"` in Terminal
 
 **Scrolling stutters on Linux.** The app turns off WebKit's DMA-BUF renderer by default, because on some systems it leaves the window blank. You can try it by starting the app with `WEBKIT_DISABLE_DMABUF_RENDERER=0`, e.g. `WEBKIT_DISABLE_DMABUF_RENDERER=0 ./Better.IPTV_*.AppImage`. Scrolling may get smoother, but on some systems it causes flicker or a blank window; if so, go back to the default.
 
