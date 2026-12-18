@@ -117,7 +117,7 @@ export default function Settings({ onClose, initialTab = 'general', leaveRef }: 
 
   // Playback tab state
   const [hardwareAcceleration, setHardwareAcceleration] = useState(true);
-  const [videoOutput, setVideoOutput] = useState<VideoOutput>('gpu-next');
+  const [videoOutput, setVideoOutput] = useState<VideoOutput>('auto');
   const [deinterlace, setDeinterlace] = useState<DeinterlaceMode>('auto');
   const [startFullscreen, setStartFullscreen] = useState(false);
   const [multipleWindows, setMultipleWindows] = useState(false);

@@ -229,12 +229,18 @@ impl MpvPlayer {
             cmd.arg("--hwdec=no");
         }
 
-        // Video output
-        let vo = options.video_output.unwrap_or("gpu-next");
-        cmd.arg(format!("--vo={}", vo));
+        // Video output. Auto (also when unset) passes no --vo, so the viewer's mpv.conf applies
+        // and mpv probes its own list. On macOS an mpv built without Vulkan can only show video
+        // through its libmpv output, which a forced gpu-next or gpu shuts out (#122).
+        match options.video_output {
+            None | Some("auto") => {}
+            Some(vo) => {
+                cmd.arg(format!("--vo={}", vo));
+            }
+        }
 
-        // Only use high-quality profile with GPU renderers
-        if vo == "gpu-next" || vo == "gpu" {
+        // The high-quality profile only sets scaling options, which the software output ignores
+        if options.video_output != Some("x11") {
             cmd.arg("--profile=high-quality");
         }
 
@@ -918,6 +924,37 @@ mod tests {
         cmd.get_args()
             .map(|a| a.to_string_lossy().to_string())
             .collect()
+    }
+
+    fn vo_args(video_output: Option<&str>) -> Vec<String> {
+        let options = MpvPlaybackOptions {
+            video_output,
+            ..bare_options()
+        };
+        args_of(&options)
+            .into_iter()
+            .filter(|a| a.starts_with("--vo=") || a.starts_with("--profile="))
+            .collect()
+    }
+
+    #[test]
+    fn auto_video_output_leaves_the_choice_to_mpv() {
+        let expected = vec!["--profile=high-quality".to_string()];
+        assert_eq!(vo_args(None), expected);
+        assert_eq!(vo_args(Some("auto")), expected);
+    }
+
+    #[test]
+    fn a_chosen_video_output_is_passed_on() {
+        assert_eq!(
+            vo_args(Some("gpu-next")),
+            vec!["--vo=gpu-next", "--profile=high-quality"]
+        );
+        assert_eq!(
+            vo_args(Some("gpu")),
+            vec!["--vo=gpu", "--profile=high-quality"]
+        );
+        assert_eq!(vo_args(Some("x11")), vec!["--vo=x11"]);
     }
 
     fn bare_options() -> MpvPlaybackOptions<'static> {
