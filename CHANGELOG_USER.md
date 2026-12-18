@@ -10,6 +10,7 @@ A simple overview of new features and improvements.
 
 - Fixed series with many seasons not showing all of them
 - Fixed Better IPTV not finding mpv on macOS when the app was opened from Finder (Issue: #122)
+- Fixed video not showing on some configurations. The video output setting now defaults to Auto
 
 ### Thanks
 
