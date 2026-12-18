@@ -8,6 +8,8 @@ This file is a developer-changelog, aimed towards development changes.
 ### Fixed
 
 - **Series: a long-running series shows all its seasons** - the season tabs in `DetailView` were one row that scrolled sideways with its scrollbar hidden, so nothing showed that there were more: 12 of 34 seasons were visible in a 1280 px window. The tabs now wrap onto more rows
+- **macOS: a Homebrew mpv is found when the app is opened from Finder** - an app started from Finder gets a PATH without `/opt/homebrew/bin`, so `Command::new("mpv")` failed with "Is mpv installed?" while the same build worked from Terminal. `get_mpv_path` now looks on PATH, then in `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin` (`find_mpv_macos`). The GPU context error in the same report is still open, pending the reporter's mpv logs
+  - Thanks to @dageekkid (#122)
 
 ## [3.5.0] - 2026-12-06
 

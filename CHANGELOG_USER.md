@@ -9,6 +9,11 @@ A simple overview of new features and improvements.
 ### Fixes
 
 - Fixed series with many seasons not showing all of them
+- Fixed Better IPTV not finding mpv on macOS when the app was opened from Finder (Issue: #122)
+
+### Thanks
+
+- **@dageekkid** for reporting that mpv would not start on macOS (#122)
 
 ## Version 3.5.0 (December 6, 2026)
 
