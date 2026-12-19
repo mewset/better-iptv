@@ -3,7 +3,9 @@ use crate::db::{models::*, mutations, queries};
 use crate::epg::service::EpgService;
 use crate::epg::sources::{ensure_xtream_source, sweep_cache_dir};
 use crate::error::AppError;
-use crate::playlist::{fetch_xtream_channels_with_progress, parse_m3u, XtreamCredentials};
+use crate::playlist::{
+    fetch_xtream_channels_with_progress, parse_m3u, ExpectedSections, XtreamCredentials,
+};
 use crate::playlist_domain;
 use crate::series_domain::{self, SeriesGroup};
 use crate::state::AppState;
@@ -162,15 +164,20 @@ pub async fn import_xtream_playlist(
     let playlist_user_agent = with_db(&state.pool, get_playlist_user_agent).await?;
 
     debug!("Fetching channels from Xtream API: {}", server_url);
-    let channels =
-        fetch_xtream_channels_with_progress(&creds, Some(&playlist_user_agent), |progress| {
+    // A new profile has no channels, so no list has to have any
+    let channels = fetch_xtream_channels_with_progress(
+        &creds,
+        Some(&playlist_user_agent),
+        ExpectedSections::default(),
+        |progress| {
             let _ = app.emit("import-progress", progress);
-        })
-        .await
-        .map_err(|e| {
-            error!("Failed to fetch Xtream channels: {:#}", e);
-            xtream_failure(e)
-        })?;
+        },
+    )
+    .await
+    .map_err(|e| {
+        error!("Failed to fetch Xtream channels: {:#}", e);
+        xtream_failure(e)
+    })?;
 
     info!("Fetched {} channels from Xtream API", channels.len());
 
@@ -327,14 +334,16 @@ pub async fn refresh_playlist(
     epg: State<'_, EpgService>,
     playlist_id: i64,
 ) -> Result<MergeResult, AppError> {
-    let (playlist, is_xtream, playlist_user_agent) = with_db(&state.pool, move |conn| {
-        let playlist = queries::get_playlist_by_id(conn, playlist_id)?
-            .ok_or(AppError::PlaylistNotFound(playlist_id))?;
-        let is_xtream = playlist.xtream_username.is_some();
-        let ua = get_playlist_user_agent(conn)?;
-        Ok((playlist, is_xtream, ua))
-    })
-    .await?;
+    let (playlist, is_xtream, playlist_user_agent, stored_types) =
+        with_db(&state.pool, move |conn| {
+            let playlist = queries::get_playlist_by_id(conn, playlist_id)?
+                .ok_or(AppError::PlaylistNotFound(playlist_id))?;
+            let is_xtream = playlist.xtream_username.is_some();
+            let ua = get_playlist_user_agent(conn)?;
+            let types = queries::get_playlist_content_types(conn, playlist_id)?;
+            Ok((playlist, is_xtream, ua, types))
+        })
+        .await?;
 
     let (fresh_channels, series_groups): (Vec<Channel>, Vec<SeriesGroup>) = if is_xtream {
         let creds = XtreamCredentials {
@@ -347,15 +356,21 @@ pub async fn refresh_playlist(
             "Refreshing Xtream playlist '{}' (ID {})",
             playlist.name, playlist_id
         );
-        let channels =
-            fetch_xtream_channels_with_progress(&creds, Some(&playlist_user_agent), |progress| {
+        // Every kind the profile has must come back with channels: an empty
+        // list would otherwise delete them all, favourites included.
+        let channels = fetch_xtream_channels_with_progress(
+            &creds,
+            Some(&playlist_user_agent),
+            ExpectedSections::from_content_types(&stored_types),
+            |progress| {
                 let _ = app.emit("refresh-progress", progress);
-            })
-            .await
-            .map_err(|e| {
-                error!("Failed to fetch Xtream channels for refresh: {:#}", e);
-                xtream_failure(e)
-            })?;
+            },
+        )
+        .await
+        .map_err(|e| {
+            error!("Failed to fetch Xtream channels for refresh: {:#}", e);
+            xtream_failure(e)
+        })?;
         (channels, Vec::new())
     } else {
         let source = playlist
@@ -589,6 +604,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_empty_section_on_refresh_reaches_the_viewer_as_a_sentence() {
+        use crate::http::test_server::{respond, serve};
+        let server = serve(vec![respond("200 OK", b"[]")]).await;
+        let creds = XtreamCredentials {
+            server_url: server.base.clone(),
+            username: "u".to_string(),
+            password: "p".to_string(),
+        };
+        let expected = ExpectedSections::from_content_types(&["series".to_string()]);
+        let err = fetch_xtream_channels_with_progress(&creds, None, expected, |_| {})
+            .await
+            .unwrap_err();
+
+        let sent = sent_to_frontend(&xtream_failure(err));
+
+        assert_eq!(
+            sent,
+            r#"{"code":"Http","details":"The provider sent no series, though this profile has some. Nothing was changed. Try refreshing again later."}"#
+        );
+    }
+
+    #[tokio::test]
     async fn a_failed_xtream_fetch_never_shows_the_login() {
         use crate::http::test_server::{respond, serve};
         let server = serve(vec![respond("404 Not Found", b"")]).await;
@@ -597,9 +634,10 @@ mod tests {
             username: "john".to_string(),
             password: "secret".to_string(),
         };
-        let err = fetch_xtream_channels_with_progress(&creds, None, |_| {})
-            .await
-            .unwrap_err();
+        let err =
+            fetch_xtream_channels_with_progress(&creds, None, ExpectedSections::default(), |_| {})
+                .await
+                .unwrap_err();
 
         let sent = sent_to_frontend(&xtream_failure(err));
 
@@ -618,9 +656,10 @@ mod tests {
             username: "john".to_string(),
             password: "secret".to_string(),
         };
-        let err = fetch_xtream_channels_with_progress(&creds, None, |_| {})
-            .await
-            .unwrap_err();
+        let err =
+            fetch_xtream_channels_with_progress(&creds, None, ExpectedSections::default(), |_| {})
+                .await
+                .unwrap_err();
         assert!(
             format!("{err:#}").contains("secret"),
             "precondition: the chain below the sentence carries the address"

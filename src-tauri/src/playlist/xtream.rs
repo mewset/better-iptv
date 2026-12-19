@@ -394,6 +394,7 @@ pub struct FetchProgress {
 pub async fn fetch_xtream_channels_with_progress<F>(
     creds: &XtreamCredentials,
     user_agent: Option<&str>,
+    expected: ExpectedSections,
     mut progress_callback: F,
 ) -> Result<Vec<Channel>>
 where
@@ -441,24 +442,82 @@ where
     }
 
     // Fetch live streams
-    let live_streams = fetch_live_streams(creds, &category_map, user_agent).await?;
+    let live_streams = fetch_section(expected.live, "live channels", || {
+        fetch_live_streams(creds, &category_map, user_agent)
+    })
+    .await?;
     progress.live_count = live_streams.len();
     all_channels.extend(live_streams);
     progress_callback(progress.clone());
 
     // Fetch VOD streams
-    let vod_streams = fetch_vod_streams(creds, &category_map, user_agent).await?;
+    let vod_streams = fetch_section(expected.vod, "movies", || {
+        fetch_vod_streams(creds, &category_map, user_agent)
+    })
+    .await?;
     progress.vod_count = vod_streams.len();
     all_channels.extend(vod_streams);
     progress_callback(progress.clone());
 
     // Fetch series
-    let series_streams = fetch_series(creds, &category_map, user_agent).await?;
+    let series_streams = fetch_section(expected.series, "series", || {
+        fetch_series(creds, &category_map, user_agent)
+    })
+    .await?;
     progress.series_count = series_streams.len();
     all_channels.extend(series_streams);
     progress_callback(progress.clone());
 
     Ok(all_channels)
+}
+
+/// Fetch one stream list. A list the profile has channels of that comes back
+/// empty is asked for once more, and empty again it fails the fetch: a
+/// provider having a bad moment can answer `[]` as well as an error, and a
+/// refresh that took it at its word would delete every one of those
+/// channels, favourites included.
+async fn fetch_section<Fut>(
+    expected: bool,
+    what: &str,
+    fetch: impl Fn() -> Fut,
+) -> Result<Vec<Channel>>
+where
+    Fut: std::future::Future<Output = Result<Vec<Channel>>>,
+{
+    let channels = fetch().await?;
+    if !expected || !channels.is_empty() {
+        return Ok(channels);
+    }
+    warn!("The provider sent no {what}, asking once more");
+    let channels = fetch().await?;
+    if channels.is_empty() {
+        return Err(anyhow::anyhow!(
+            "The provider sent no {what}, though this profile has some. \
+             Nothing was changed. Try refreshing again later."
+        ));
+    }
+    Ok(channels)
+}
+
+/// The stream lists a refresh expects channels in: the kinds the profile
+/// already has. An import expects none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExpectedSections {
+    pub live: bool,
+    pub vod: bool,
+    pub series: bool,
+}
+
+impl ExpectedSections {
+    /// The sections of the stored `content_type`s
+    pub fn from_content_types(types: &[String]) -> Self {
+        let has = |t: &str| types.iter().any(|x| x == t);
+        Self {
+            live: has("live"),
+            vod: has("vod"),
+            series: has("series"),
+        }
+    }
 }
 
 /// Create exponential backoff configuration for API retries
@@ -949,7 +1008,7 @@ mod series_info_fetch_tests {
 
 #[cfg(test)]
 mod category_fetch_tests {
-    use super::{fetch_xtream_channels_with_progress, XtreamCredentials};
+    use super::{fetch_xtream_channels_with_progress, ExpectedSections, XtreamCredentials};
     use crate::http::test_server::{respond, serve, Server};
 
     fn creds(server: &Server) -> XtreamCredentials {
@@ -966,9 +1025,14 @@ mod category_fetch_tests {
         // nothing is asked after it.
         let server = serve(vec![respond("403 Forbidden", b"")]).await;
 
-        let err = fetch_xtream_channels_with_progress(&creds(&server), None, |_| {})
-            .await
-            .unwrap_err();
+        let err = fetch_xtream_channels_with_progress(
+            &creds(&server),
+            None,
+            ExpectedSections::default(),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
 
         assert!(
             err.to_string()
@@ -983,9 +1047,14 @@ mod category_fetch_tests {
         // A panel without movies or series answers `[]`, which is a list.
         let server = serve(vec![respond("200 OK", b"[]")]).await;
 
-        let channels = fetch_xtream_channels_with_progress(&creds(&server), None, |_| {})
-            .await
-            .unwrap();
+        let channels = fetch_xtream_channels_with_progress(
+            &creds(&server),
+            None,
+            ExpectedSections::default(),
+            |_| {},
+        )
+        .await
+        .unwrap();
 
         assert!(channels.is_empty());
         assert_eq!(
@@ -993,6 +1062,90 @@ mod category_fetch_tests {
             6,
             "three category and three stream lists"
         );
+    }
+}
+
+#[cfg(test)]
+mod empty_section_tests {
+    use super::{fetch_xtream_channels_with_progress, ExpectedSections, XtreamCredentials};
+    use crate::http::test_server::{respond, serve, Server};
+
+    fn creds(server: &Server) -> XtreamCredentials {
+        XtreamCredentials {
+            server_url: server.base.clone(),
+            username: "u".into(),
+            password: "p".into(),
+        }
+    }
+
+    const LIVE: ExpectedSections = ExpectedSections {
+        live: true,
+        vod: false,
+        series: false,
+    };
+
+    #[tokio::test]
+    async fn an_expected_section_that_stays_empty_fails_the_fetch() {
+        // Three category lists, then the live list answers `[]` twice.
+        let server = serve(vec![respond("200 OK", b"[]")]).await;
+
+        let err = fetch_xtream_channels_with_progress(&creds(&server), None, LIVE, |_| {})
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "The provider sent no live channels, though this profile has some. \
+             Nothing was changed. Try refreshing again later."
+        );
+        assert_eq!(
+            server.connections(),
+            5,
+            "three category lists and the live list twice, nothing after it"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expected_section_that_comes_back_on_the_second_ask_is_used() {
+        let empty = respond("200 OK", b"[]");
+        let server = serve(vec![
+            empty.clone(),
+            empty.clone(),
+            empty.clone(),
+            empty,
+            respond("200 OK", br#"[{"name":"One","stream_id":1}]"#),
+            respond("200 OK", b"[]"),
+        ])
+        .await;
+
+        let channels = fetch_xtream_channels_with_progress(&creds(&server), None, LIVE, |_| {})
+            .await
+            .unwrap();
+
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].name, "One");
+        assert_eq!(server.connections(), 7, "the live list asked twice");
+    }
+
+    #[tokio::test]
+    async fn a_section_the_profile_does_not_have_may_be_empty() {
+        // Movies and series are not expected: their `[]` is asked for once.
+        let empty = respond("200 OK", b"[]");
+        let server = serve(vec![
+            empty.clone(),
+            empty.clone(),
+            empty,
+            respond("200 OK", br#"[{"name":"One","stream_id":1}]"#),
+            respond("200 OK", b"[]"),
+        ])
+        .await;
+
+        let channels = fetch_xtream_channels_with_progress(&creds(&server), None, LIVE, |_| {})
+            .await
+            .unwrap();
+
+        assert_eq!(channels.len(), 1);
+        assert_eq!(server.connections(), 6);
     }
 }
 
