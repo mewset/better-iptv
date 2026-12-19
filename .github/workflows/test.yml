@@ -50,45 +50,74 @@ jobs:
         run: npm ci
 
       - name: Run frontend linting
+        id: lint
         run: npm run lint
 
       - name: Check frontend formatting
+        id: format
         run: npm run format:check
 
       - name: Run frontend tests
+        id: test
         run: npm run test:run
 
       # Far from UTC with DST in another month than Europe's, so a test or a
       # date calculation that assumes the runner's zone fails here.
       - name: Run frontend tests in another time zone
+        id: test_tz
         run: npm run test:tz
 
       - name: Check Rust formatting
+        id: rust_fmt
         run: cd src-tauri && cargo fmt --check
 
       - name: Run Rust clippy
+        id: clippy
         run: cd src-tauri && cargo clippy --all-targets -- -D warnings -A dead_code
 
       - name: Run Rust tests
+        id: rust_test
         run: cd src-tauri && cargo test
 
       - name: Build Tauri app (test build)
+        id: build
         run: npm run tauri build -- --verbose
 
+      # Reads each check's real outcome. A step after a failure is skipped, so
+      # the summary shows where the run stopped rather than a fixed list of ticks.
       - name: Generate job summary
         if: always()
+        env:
+          LINT: ${{ steps.lint.outcome }}
+          FORMAT: ${{ steps.format.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          TEST_TZ: ${{ steps.test_tz.outcome }}
+          RUST_FMT: ${{ steps.rust_fmt.outcome }}
+          CLIPPY: ${{ steps.clippy.outcome }}
+          RUST_TEST: ${{ steps.rust_test.outcome }}
+          BUILD: ${{ steps.build.outcome }}
         run: |
-          echo "## Test Results Summary" >> $GITHUB_STEP_SUMMARY
-          echo "- **Platform**: Ubuntu 22.04" >> $GITHUB_STEP_SUMMARY
-          echo "- **Node.js**: 20" >> $GITHUB_STEP_SUMMARY
-          echo "- **Rust**: stable" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Checks" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Frontend linting" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Code formatting" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Frontend tests" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Frontend tests (Pacific/Auckland)" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Rust formatting" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Rust clippy" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Rust tests" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Test build" >> $GITHUB_STEP_SUMMARY
+          mark() {
+            case "$1" in
+              success) echo "✅" ;;
+              failure) echo "❌" ;;
+              cancelled) echo "🚫" ;;
+              *) echo "⏭️" ;;
+            esac
+          }
+          {
+            echo "## Test Results Summary"
+            echo "- **Platform**: Ubuntu 22.04"
+            echo "- **Node.js**: 20"
+            echo "- **Rust**: stable"
+            echo ""
+            echo "### Checks"
+            echo "- $(mark "$LINT") Frontend linting"
+            echo "- $(mark "$FORMAT") Code formatting"
+            echo "- $(mark "$TEST") Frontend tests"
+            echo "- $(mark "$TEST_TZ") Frontend tests (Pacific/Auckland)"
+            echo "- $(mark "$RUST_FMT") Rust formatting"
+            echo "- $(mark "$CLIPPY") Rust clippy"
+            echo "- $(mark "$RUST_TEST") Rust tests"
+            echo "- $(mark "$BUILD") Test build"
+          } >> "$GITHUB_STEP_SUMMARY"
