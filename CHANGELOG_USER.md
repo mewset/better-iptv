@@ -4,6 +4,12 @@ A simple overview of new features and improvements.
 
 ---
 
+## Unreleased
+
+### Fixes
+
+- Fixed a playlist refresh clearing a whole section when the provider sent an empty answer
+
 ## Version 3.5.1 (December 18, 2026)
 
 ### Fixes

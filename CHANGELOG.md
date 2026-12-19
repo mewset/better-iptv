@@ -3,6 +3,12 @@
 All notable changes to Better IPTV will be documented in this file.
 This file is a developer-changelog, aimed towards development changes.
 
+## [Unreleased]
+
+### Fixed
+
+- **Xtream refresh: a section the provider answers empty is no longer deleted** - `refresh_playlist` only refused a refresh with no channels at all, so a provider answering `[]` for one stream list (live, VOD or series) while the others came back made `merge_channels` delete every stored row of that kind, favourites included, and report success. The refresh now passes `ExpectedSections` (the `content_type`s the profile has, `get_playlist_content_types`) to `fetch_xtream_channels_with_progress`; `fetch_section` asks for an expected list once more when it comes back empty and fails the fetch if it is empty again, before anything is written. The viewer sees "The provider sent no live channels, though this profile has some. Nothing was changed. Try refreshing again later." Imports expect nothing; M3U keeps the whole-list check
+
 ## [3.5.1] - 2026-12-18
 
 ### Fixed
