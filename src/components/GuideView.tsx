@@ -7,6 +7,7 @@ import type { Programme } from '../lib/epgIpc';
 import {
   blockGeometry,
   guideDayLabels,
+  guideWindow,
   layoutLanes,
   type Lane,
   type LaneLayout,
@@ -55,6 +56,8 @@ const CHIP =
   'inline-flex h-[34px] shrink-0 items-center justify-center whitespace-nowrap rounded-full border px-3.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
 const CHIP_ACTIVE = 'border-text bg-text font-semibold text-bg';
 const CHIP_IDLE = 'border-border bg-text/5 font-medium text-text-muted hover:bg-text/10';
+/** A day past the guide's data: there, but nothing to press. */
+const CHIP_EMPTY = 'cursor-default border-border/60 bg-transparent font-medium text-text-faint';
 
 function LogoTile({
   channel,
@@ -504,6 +507,12 @@ export function GuideView({
   const nowDate = new Date(now);
   const dayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
   const days = useMemo(() => guideDayLabels(dayStart), [dayStart]);
+  // A day whose window starts after the guide's last programme has nothing
+  // to show: its chip is greyed out. Today always has one, and the day shown
+  // stays pressable.
+  const guideUntil = status?.guide_until ? Date.parse(status.guide_until) : null;
+  const dayHasGuide = (offset: number) =>
+    offset === 0 || guideUntil === null || guideWindow(now, offset).from < guideUntil;
 
   // At midnight every day chip, and so the window, moves on a day: a
   // programme selected on the old one is closed, as a day change closes it.
@@ -555,18 +564,23 @@ export function GuideView({
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-4 px-10 pt-6">
         <div role="tablist" aria-label="Day" className="flex shrink-0 gap-2 py-3 pb-6">
-          {days.map((label, i) => (
-            <button
-              key={i}
-              type="button"
-              role="tab"
-              aria-selected={dayOffset === i}
-              onClick={() => handleDay(i)}
-              className={cn(CHIP, dayOffset === i ? CHIP_ACTIVE : CHIP_IDLE)}
-            >
-              {label}
-            </button>
-          ))}
+          {days.map((label, i) => {
+            const empty = dayOffset !== i && !dayHasGuide(i);
+            return (
+              <button
+                key={i}
+                type="button"
+                role="tab"
+                aria-selected={dayOffset === i}
+                disabled={empty}
+                title={empty ? 'No guide data for this day yet' : undefined}
+                onClick={() => handleDay(i)}
+                className={cn(CHIP, dayOffset === i ? CHIP_ACTIVE : empty ? CHIP_EMPTY : CHIP_IDLE)}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
         <div className="flex min-w-0 flex-1 items-center">
           <div className="shrink-0 py-3 pb-6 pl-4">

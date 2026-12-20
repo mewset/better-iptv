@@ -374,6 +374,39 @@ describe('GuideView', () => {
     }
   });
 
+  it('greys out the days past the guide data, and keeps Today', async () => {
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_epg_guide') return guide;
+      if (cmd === 'get_epg_guide_keys') return guideIds;
+      // The guide ends in an hour: no later day has anything to show
+      if (cmd === 'get_epg_status') return epgStatus(true, { guide_until: at(60) });
+      return null;
+    });
+    renderGuide();
+    await screen.findByRole('row', { name: 'SVT1' });
+    const tabs = screen.getAllByRole('tab');
+    await waitFor(() => expect(tabs[1]).toBeDisabled());
+    expect(tabs[0]).not.toBeDisabled();
+    expect(tabs[1]).toHaveAttribute('title', 'No guide data for this day yet');
+    fireEvent.click(tabs[1]);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('leaves a day the guide reaches into pressable', async () => {
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_epg_guide') return guide;
+      if (cmd === 'get_epg_guide_keys') return guideIds;
+      // Into the evening after tomorrow: tomorrow's 18:00 window has data
+      if (cmd === 'get_epg_status') return epgStatus(true, { guide_until: at(3 * 24 * 60) });
+      return null;
+    });
+    renderGuide();
+    await screen.findByRole('row', { name: 'SVT1' });
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs[1]).not.toBeDisabled();
+    expect(tabs[1]).not.toHaveAttribute('title');
+  });
+
   it('shows no detail panel until a block is selected', async () => {
     renderGuide({ playingChannelId: 1 });
     await screen.findByRole('button', { name: blockName(airing, 'SVT1') });
