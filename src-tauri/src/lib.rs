@@ -35,15 +35,45 @@ struct PragmaCustomizer;
 
 impl r2d2::CustomizeConnection<rusqlite::Connection, rusqlite::Error> for PragmaCustomizer {
     fn on_acquire(&self, conn: &mut rusqlite::Connection) -> Result<(), rusqlite::Error> {
+        // Negative cache_size is in KiB, independent of the DB page size.
+        // Each pooled connection has its own page cache.
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
-             PRAGMA cache_size = 10000;
+             PRAGMA cache_size = -8192;
              PRAGMA temp_store = memory;",
         )?;
         Ok(())
     }
+
+    // r2d2 calls this when retiring a connection, not on each check-in.
+    // glibc can otherwise retain the freed SQLite pages in its arenas.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn on_release(&self, conn: rusqlite::Connection) {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::os::raw::c_int;
+        }
+
+        drop(conn);
+        // SAFETY: glibc's thread-safe malloc_trim accepts any size_t pad
+        // and releases only unused pages. No application pointers are passed.
+        unsafe { malloc_trim(0) };
+    }
+}
+
+fn database_pool(
+    path: &std::path::Path,
+    max_size: u32,
+) -> Result<Pool<SqliteConnectionManager>, r2d2::Error> {
+    // Open on demand. r2d2 otherwise replenishes every expired connection,
+    // even when the app is idle. Checked-out connections are never reaped.
+    Pool::builder()
+        .max_size(max_size)
+        .min_idle(Some(0))
+        .idle_timeout(Some(std::time::Duration::from_secs(90)))
+        .connection_customizer(Box::new(PragmaCustomizer))
+        .build(SqliteConnectionManager::file(path))
 }
 
 /// Whether the web view draws `backdrop-filter`. WebKitGTK does not while its
@@ -139,12 +169,7 @@ pub fn run() {
             let db_path = app_data_dir.join("better-ip-tv.db");
 
             // Build connection pool
-            let manager = SqliteConnectionManager::file(&db_path);
-            let pool = Pool::builder()
-                .max_size(4)
-                .connection_customizer(Box::new(PragmaCustomizer))
-                .build(manager)
-                .expect("Failed to create connection pool");
+            let pool = database_pool(&db_path, 4).expect("Failed to create connection pool");
 
             // Startup logging
             info!("Better-IP-TV v{} starting", env!("CARGO_PKG_VERSION"));
