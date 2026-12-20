@@ -20,6 +20,14 @@ This file is a developer-changelog, aimed towards development changes.
 
 - **Play on a series plays it** - a series' Play (posters, the banner and the pick on Home) opened its page. It now plays where the series' page would carry on (`nextUp` above): the episode left part-way, from its position; else the next unwatched; else the first, with the rest of the series queued behind it (`lib/seriesQueue.ts`: into the next seasons, specials only when starting in them, up to 60, each titled "S2 E5 · Name"). Clicking the poster itself still opens the page, and the banner gets **More info** beside Play for that. A series card (Favorites, search, category rows) and Enter on it still open the page (`handleActivateChannel`). If the provider fails to answer, the page opens instead
   - Thanks to @RyanBeckett (#110)
+- **Now-playing dock: artwork, progress and play/pause** - the dock had a 52 px logo, the channel name, the programme with its time range and an amber stop button. It now shows a poster for a film or series (TMDB, else the logo) and the logo on a wider tile for live; what plays (the film with year and genre; the series with "S1 E2" and the episode's name; LIVE with the programme and "Next · 19:30 Title" at the line's end, or "No guide for this channel"); a progress bar with the minutes left (the programme for live, watch progress for a film or episode); a play/pause button; and a small ✕ for Stop. A fixed 92 px, solid, no backdrop blur; the guide's programme panel and the toast sit at 128 px above it
+  - Pause and the playing entry come from MPV over IPC: `player_state` (`pause`, `playlist-pos`), asked on each 3 s status poll, and `player_set_paused`. Each call is bounded to 2 s and skipped while the last of its kind still waits (`playback::ask_player`), so a player that stops answering (a Windows pipe read has no timeout) piles nothing up. An answer about a start that has since been replaced is dropped
+  - The episode shown is the player's playlist entry, indexed into the queue the start gave the dock (`dockQueue`, from the series' info), not the series' latest saved progress
+  - `ipc.rs` has one request/answer exchange (`send`) for every call; `snapshot` uses it too
+  - Not taken from #112: bringing the player window forward (a Hyprland special case, a no-op on GNOME and KDE under Wayland) and the guide panel drawn as the dock
+  - Thanks to @RyanBeckett (#112)
+- **mpv's controls name a channel or film** - a single stream played under its file name ("916783.m3u8") in mpv's OSC. `play_stream` now passes `--force-media-title` with the channel's or film's name, in the per-file group (`--{ ... --}`) a queue's episodes already use (`stream_args`)
+  - Thanks to @RyanBeckett (#111)
 
 ### Fixed
 

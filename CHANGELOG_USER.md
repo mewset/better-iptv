@@ -11,13 +11,18 @@ A simple overview of new features and improvements.
 - Added watch progress: movies and episodes resume where you left off, and watched ones get a mark. You can also mark them yourself, a whole season at once
 - Play on a series now starts the next episode, or resumes the one you left part-way. Click the poster or More info to open the series page
 
+### Improvements
+
+- The now-playing bar shows the poster, how far along you are and what's on next, with a play/pause button
+- The player's own controls show the channel or movie name instead of a file name
+
 ### Fixes
 
 - Fixed a playlist refresh clearing a whole section when the provider sent an empty answer
 
 ### Thanks
 
-- **@RyanBeckett** for watch progress and Play on series (#107, #110)
+- **@RyanBeckett** for watch progress, Play on series and the new now-playing bar (#107, #110, #111, #112)
 
 ## Version 3.5.1 (December 18, 2026)
 
