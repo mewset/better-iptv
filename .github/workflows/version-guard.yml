@@ -41,7 +41,11 @@ jobs:
         # Prints one ::error annotation per file whose version moved, anchored
         # to the line that sets it, and exits 1. No dependencies to install:
         # the script uses only Node built-ins and git.
+        # The base is where the branch leaves today's main. The event's
+        # base.sha can be an older main: a contributor who merges main into
+        # the branch then looks as if they had set main's newer version.
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          node scripts/check-version-bump.mjs \
-            "${{ github.event.pull_request.base.sha }}" \
-            "${{ github.event.pull_request.head.sha }}"
+          base="$(git merge-base origin/main "$HEAD_SHA")"
+          node scripts/check-version-bump.mjs "$base" "$HEAD_SHA"
