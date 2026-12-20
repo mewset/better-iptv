@@ -43,30 +43,10 @@ impl Drop for TestDir {
     }
 }
 
-/// The pragmas `lib.rs` sets on every pooled connection.
-#[derive(Debug)]
-struct AppPragmas;
-
-impl r2d2::CustomizeConnection<Connection, rusqlite::Error> for AppPragmas {
-    fn on_acquire(&self, conn: &mut Connection) -> Result<(), rusqlite::Error> {
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;
-             PRAGMA cache_size = 10000;
-             PRAGMA temp_store = memory;",
-        )
-    }
-}
-
 /// `<dir>/app.db` with the app's schema, behind a pool configured as the
 /// app's. `max_size` 1 makes every checkout the same connection.
 pub fn pool_in(dir: &TestDir, max_size: u32) -> Pool<SqliteConnectionManager> {
-    let pool = Pool::builder()
-        .max_size(max_size)
-        .connection_customizer(Box::new(AppPragmas))
-        .build(SqliteConnectionManager::file(dir.0.join("app.db")))
-        .unwrap();
+    let pool = crate::database_pool(&dir.0.join("app.db"), max_size).unwrap();
     init_schema(&pool.get().unwrap()).unwrap();
     pool
 }
@@ -298,4 +278,24 @@ pub fn assert_summaries_exact(conn: &Connection) {
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
     assert!(dangling.is_empty(), "rows without a parent in {dangling:?}");
+}
+
+#[test]
+fn database_pool_opens_lazily_and_limits_each_connections_page_cache() {
+    let dir = TestDir::new("idle-pool");
+    let pool = crate::database_pool(&dir.0.join("app.db"), 4).unwrap();
+    assert_eq!(pool.state().connections, 0);
+    assert_eq!(
+        pool.idle_timeout(),
+        Some(std::time::Duration::from_secs(90))
+    );
+
+    // Hold the checkouts together so the test visits every connection.
+    let connections: Vec<_> = (0..4).map(|_| pool.get().unwrap()).collect();
+    for conn in &connections {
+        let cache_size: i64 = conn
+            .query_row("PRAGMA cache_size", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -8192);
+    }
 }
