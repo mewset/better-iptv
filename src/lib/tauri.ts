@@ -427,7 +427,7 @@ export async function getTmdbSeason(channelId: number, season: number): Promise<
   return await invoke('get_tmdb_season', { channelId, season });
 }
 
-/** One slide of a Home slideshow; a superset of TmdbCard plus the plot. */
+/** One title of a Home genre row; a superset of TmdbCard plus the plot. */
 export interface HomeItem {
   channel_id: number;
   tmdb_id: number;
@@ -442,7 +442,7 @@ export interface HomeItem {
   channel: Channel;
 }
 
-/** One Home slideshow: a genre of movies or of series. */
+/** One Home genre row: a genre of movies or of series. */
 export interface HomeRow {
   genre: string;
   content_type: 'vod' | 'series';

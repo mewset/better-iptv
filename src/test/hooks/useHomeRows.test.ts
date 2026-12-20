@@ -28,8 +28,35 @@ const pick = {
   source: 'trending',
 };
 
-function answer(cmd: string) {
-  return cmd === 'get_home_pick' ? pick : rows;
+function card(channel_id: number) {
+  return {
+    channel_id,
+    tmdb_id: channel_id * 10,
+    title: `Title ${channel_id}`,
+    year: 2024,
+    rating: 7,
+    poster_url: null,
+    backdrop_url: null,
+    genres: [],
+  };
+}
+
+const featured: Record<string, unknown[]> = {
+  vod: [
+    { channel_id: 11, source: 'trending' },
+    { channel_id: 12, source: 'popular' },
+    { channel_id: 13, source: 'popular' },
+  ],
+  series: [{ channel_id: 21, source: 'trending' }],
+};
+
+function answer(cmd: string, args?: unknown) {
+  const a = args as { contentType?: string; channelIds?: number[] } | undefined;
+  if (cmd === 'get_home_pick') return pick;
+  if (cmd === 'get_featured_titles') return featured[a!.contentType!];
+  // Channel 12 has no card yet
+  if (cmd === 'get_tmdb_cards') return a!.channelIds!.filter((id) => id !== 12).map(card);
+  return rows;
 }
 
 function rowCalls() {
@@ -40,7 +67,7 @@ describe('useHomeRows', () => {
   beforeEach(() => {
     mockedInvoke.mockReset();
     mockedListen.mockClear();
-    mockedInvoke.mockImplementation(async (cmd: string) => answer(cmd));
+    mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) => answer(cmd, args));
   });
 
   it('does nothing while disabled', () => {
@@ -63,10 +90,44 @@ describe('useHomeRows', () => {
     expect(mockedInvoke).toHaveBeenCalledWith('get_home_pick', { playlistId: 1 });
   });
 
+  it("loads the banner's titles with their cards, movies and series taking turns", async () => {
+    const { result } = renderHook(() => useHomeRows(1, true));
+    await waitFor(() => expect(result.current.featured).not.toEqual([]));
+    expect(result.current.featured.map((f) => [f.card.channel_id, f.source])).toEqual([
+      [11, 'trending'],
+      [21, 'trending'],
+      // 12 has no card and is left out
+      [13, 'popular'],
+    ]);
+    expect(mockedInvoke).toHaveBeenCalledWith('get_tmdb_cards', { channelIds: [11, 21, 12, 13] });
+  });
+
+  it('the pick and the featured titles arrive in one update', async () => {
+    const seen: [boolean, number][] = [];
+    const { result } = renderHook(() => {
+      const state = useHomeRows(1, true);
+      seen.push([state.pick !== null, state.featured.length]);
+      return state;
+    });
+    await waitFor(() => expect(result.current.featured).toHaveLength(3));
+    // Never a pick without its company, nor the other way round
+    expect(seen.every(([p, n]) => (p ? n === 3 : n === 0))).toBe(true);
+  });
+
+  it('a failed featured list leaves the pick', async () => {
+    mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'get_featured_titles') throw new Error('tmdb off');
+      return answer(cmd, args);
+    });
+    const { result } = renderHook(() => useHomeRows(1, true));
+    await waitFor(() => expect(result.current.pick).toEqual(pick));
+    expect(result.current.featured).toEqual([]);
+  });
+
   it('a rejected pick leaves the rows alone', async () => {
-    mockedInvoke.mockImplementation(async (cmd: string) => {
+    mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === 'get_home_pick') throw new Error('no pick');
-      return rows;
+      return answer(cmd, args);
     });
     const { result } = renderHook(() => useHomeRows(1, true));
     await waitFor(() => expect(result.current.rows).toEqual(rows));

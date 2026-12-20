@@ -12,6 +12,7 @@ import {
   getFeaturedTitles,
   type FeaturedTitle,
   type CategoryGroups,
+  type TmdbCard,
   type TmdbDetails,
 } from '../lib/tauri';
 import { CategoryBar } from './CategoryBar';
@@ -60,7 +61,8 @@ import { useTitleRatings } from '../hooks/useTitleRatings';
 import { useUpdateCheck } from '../hooks/useUpdateCheck';
 import { useTmdbCards } from '../hooks/useTmdbCards';
 import { useHomeRows } from '../hooks/useHomeRows';
-import type { HomePickView } from './HomeView';
+import type { HomeHeroItem, HomePickView, HomeRailSpec } from './HomeView';
+import { greeting } from '../lib/greeting';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { newestTitles } from '../lib/newestTitle';
 import { cardEpg, formatClockAt } from '../lib/epgTime';
@@ -74,10 +76,18 @@ const SECTION_TITLES: Record<Section, string> = {
   guide: 'TV Guide',
 };
 
-/** Slides shown per Home row after parental filtering; the backend sends twelve. */
-const HOME_SLIDES = 8;
-/** A Home row with fewer visible slides than this is dropped. */
-const HOME_MIN_SLIDES = 3;
+/** A Home genre row with fewer titles than this after parental filtering is dropped. */
+const HOME_MIN_TITLES = 3;
+/** Home's favourite rows show this many at most: they are not virtualised. */
+const HOME_FAVOURITES_MAX = 24;
+/** Titles the Home banner rotates through, the day's pick included. */
+const HOME_HERO_MAX = 10;
+/** The date beside Home's greeting in the top bar: "Sunday, 15 November". */
+const HOME_DATE = new Intl.DateTimeFormat(undefined, {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+});
 /**
  * The list's top padding (`pt-5`): the virtualiser's offsets start below it,
  * so a row scrolled to its end by `scrollToIndex` needs this much more.
@@ -114,6 +124,8 @@ function guideSubtitle(now: number): string {
 
 /** A stable empty list, so the banner's memos do not rebuild every render. */
 const NO_FEATURED: FeaturedTitle[] = [];
+/** The same for Home's rows. */
+const NO_CHANNELS: Channel[] = [];
 
 export default function MainScreen() {
   // Search & filters
@@ -356,12 +368,13 @@ export default function MainScreen() {
   const {
     rows: homeRows,
     pick: homePick,
+    featured: homeFeatured,
     loading: homeLoading,
     progress: homeProgress,
   } = useHomeRows(currentPlaylist?.id ?? null, homeAvailable && contentTypeFilter === 'home');
   // Same rule as the hero: `isAdultContent` regardless of the parental
-  // settings, plus the parental block. The backend sends twelve per row so
-  // eight usually survive; a row under three is dropped.
+  // settings, plus the parental block. The backend sends twelve per row; a
+  // row under three is dropped.
   const homeParental = useMemo(
     () => ({
       enabled: parentalEnabled,
@@ -376,14 +389,12 @@ export default function MainScreen() {
     return homeRows
       .map((row) => ({
         ...row,
-        items: row.items
-          .filter((item) => {
-            const c = item.channel;
-            return !isAdultContent(c.name, c.group_name) && !shouldBlockChannel(c, homeParental);
-          })
-          .slice(0, HOME_SLIDES),
+        items: row.items.filter((item) => {
+          const c = item.channel;
+          return !isAdultContent(c.name, c.group_name) && !shouldBlockChannel(c, homeParental);
+        }),
       }))
-      .filter((row) => row.items.length >= HOME_MIN_SLIDES);
+      .filter((row) => row.items.length >= HOME_MIN_TITLES);
   }, [homeRows, homeParental]);
   // The pick goes through the same parental rule as the rows; a blocked
   // title means no hero rather than a fallback.
@@ -422,6 +433,90 @@ export default function MainScreen() {
   const vodChannels = usePlayerStore((s) => s.vodChannels);
   const seriesChannels = usePlayerStore((s) => s.seriesChannels);
   const heroSafe = (c: Channel) => !isAdultContent(c.name, c.group_name);
+
+  // Home: a rotating banner, then rows. Everything on Home goes through the
+  // rule above (`isAdultContent` always, plus the parental block); blocked
+  // titles are left out rather than locked or blurred.
+  const homeOn = homeAvailable && contentTypeFilter === 'home';
+  const favoriteChannels = usePlayerStore((s) => s.favoriteChannels);
+  const homeSafe = useCallback(
+    (c: Channel) => !isAdultContent(c.name, c.group_name) && !shouldBlockChannel(c, homeParental),
+    [homeParental]
+  );
+  // The banner: the day's pick, then trending and popular titles. The hook
+  // hands over the pick and the others with their cards in one go, so the
+  // list is whole from its first frame and never re-orders under the viewer.
+  const homeHero = useMemo((): HomeHeroItem[] => {
+    if (!homeOn) return [];
+    const hero: HomeHeroItem[] = [];
+    if (homePickView) {
+      hero.push({
+        channel: homePickView.channel,
+        card: homePickView.card,
+        eyebrow: 'Our pick of the day',
+        note: homePickView.note,
+      });
+    }
+    const wanted = new Set(homeFeatured.map((f) => f.card.channel_id));
+    const channelOf = new Map<number, Channel>();
+    for (const list of [vodChannels, seriesChannels]) {
+      for (const c of list) if (wanted.has(c.id)) channelOf.set(c.id, c);
+    }
+    for (const f of homeFeatured) {
+      if (hero.length >= HOME_HERO_MAX) break;
+      const channel = channelOf.get(f.card.channel_id);
+      if (!channel || !homeSafe(channel) || hero.some((h) => h.channel.id === channel.id)) continue;
+      hero.push({
+        channel,
+        card: f.card,
+        eyebrow: f.source === 'trending' ? 'Trending today' : 'Popular',
+      });
+    }
+    return hero;
+  }, [homeOn, homePickView, homeFeatured, vodChannels, seriesChannels, homeSafe]);
+  const homeRails = useMemo((): HomeRailSpec[] => {
+    if (!homeOn) return [];
+    const live: Channel[] = [];
+    const titles: Channel[] = [];
+    for (const c of favoriteChannels) {
+      if (!homeSafe(c)) continue;
+      const list = c.content_type === 'live' ? live : titles;
+      if (list.length < HOME_FAVOURITES_MAX) list.push(c);
+    }
+    return [
+      {
+        key: 'live',
+        title: 'On now',
+        subtitle: 'Your favourite channels',
+        kind: 'live',
+        items: live,
+      },
+      { key: 'favourites', title: 'Your favourites', kind: 'poster', items: titles },
+      // The day's genre rows, grouped under one heading
+      ...homeVisibleRows.map((row): HomeRailSpec => ({
+        key: `genre-${row.content_type}-${row.genre}`,
+        title: `${row.genre} ${row.content_type === 'vod' ? 'movies' : 'series'}`,
+        kind: 'poster',
+        items: row.items.map((item) => item.channel),
+        group: { title: "Today's genres", subtitle: 'A new set every day' },
+      })),
+    ];
+  }, [homeOn, favoriteChannels, homeSafe, homeVisibleRows]);
+  // The genre rows come with their cards; the favourites ask for theirs.
+  const homeRowCards = useMemo(() => {
+    const cards = new Map<number, TmdbCard>();
+    for (const row of homeVisibleRows)
+      for (const item of row.items) cards.set(item.channel_id, item);
+    return cards;
+  }, [homeVisibleRows]);
+  const homeLiveChannels = useMemo(
+    () => homeRails.find((r) => r.key === 'live')?.items ?? NO_CHANNELS,
+    [homeRails]
+  );
+  const homeCardIds = useMemo(
+    () => (homeRails.find((r) => r.key === 'favourites')?.items ?? NO_CHANNELS).map((c) => c.id),
+    [homeRails]
+  );
   // The banner's titles for the section: TMDB's trending today, then popular
   // recent releases, from the backend; refreshed every ten minutes (the
   // trending list itself changes once a day).
@@ -599,7 +694,8 @@ export default function MainScreen() {
   // Now/next for the live cards in view. The playing channel always rides
   // along so the dock stays fresh, also in sections without a grid; a card
   // and the dock of one channel read the same entry.
-  const nowNext = useNowNext(visibleChannels, currentChannel);
+  // Home's On now row takes the grid's place there.
+  const nowNext = useNowNext(homeOn ? homeLiveChannels : visibleChannels, currentChannel);
   // Keys the guide has answered, so a card says "No guide data" only after a real miss.
   // nowNext already changes with every answer that has entries; this adds all-miss batches.
   const guideFetched = useEpgStore((s) => s.fetchedIn);
@@ -610,13 +706,13 @@ export default function MainScreen() {
   // both sections so the banner is warm before its section opens. Live rows
   // never do.
   const visibleCardIds = useMemo(() => {
-    const ids: number[] = [...heroWarmupIds];
+    const ids: number[] = [...heroWarmupIds, ...homeCardIds];
     for (const c of visibleChannels) {
       // Live rows (search results, Favorites) still hold movies and series.
       if (kind === 'poster' || c.content_type !== 'live') ids.push(c.id);
     }
     return ids;
-  }, [kind, heroWarmupIds, visibleChannels]);
+  }, [kind, heroWarmupIds, homeCardIds, visibleChannels]);
   useTmdbCards(visibleCardIds);
 
   const openDetail = useCallback((channel: Channel) => {
@@ -1100,6 +1196,13 @@ export default function MainScreen() {
                 ? RESULT_NOUNS
                 : SECTION_COUNT_NOUNS[contentTypeFilter]
             );
+  // Home is greeted by the clock in the top bar, with the date beside it; a
+  // search from Home keeps "Home" with its count.
+  if (contentTypeFilter === 'home' && trimmedQuery === '') {
+    const date = new Date(now);
+    title = greeting(date);
+    subtitle = HOME_DATE.format(date);
+  }
   // A search spans every section, so it is titled as one, not after the
   // section it was started from; the tabs below split it by type.
   if (searching && contentTypeFilter !== 'home') {
@@ -1171,14 +1274,37 @@ export default function MainScreen() {
           />
         ) : contentTypeFilter === 'home' && trimmedQuery === '' ? (
           <HomeView
-            pick={homePickView}
+            hero={homeHero}
+            rails={homeRails}
+            renderPoster={(channel) => (
+              <PosterCard
+                channel={channel}
+                onOpen={handleOpenTitle}
+                onPlay={handlePlayChannel}
+                tmdb={tmdbCards.get(channel.id) ?? homeRowCards.get(channel.id)}
+                onToggleFavorite={toggleChannelFavorite}
+                // Home leaves blocked titles out altogether
+                isBlocked={false}
+                parentalVisibility={parentalVisibility}
+              />
+            )}
+            renderLive={(channel) => (
+              <ChannelCard
+                channel={channel}
+                isPlaying={currentChannel?.id === channel.id && isPlaying}
+                onPlay={handleActivateChannel}
+                onToggleFavorite={toggleChannelFavorite}
+                {...cardEpg(nowNextFor(nowNext, channel), now)}
+                guideAnswered={guideAnswered(guideFetched, channel)}
+                isBlocked={false}
+                parentalVisibility={parentalVisibility}
+              />
+            )}
             onPlay={handlePlayChannel}
             onOpenTitle={handleOpenTitle}
-            isPlaying={isPlaying && currentChannel?.id === homePickView?.channel.id}
-            rows={homeVisibleRows}
+            playingId={isPlaying ? (currentChannel?.id ?? null) : null}
             loading={homeLoading}
             progress={homeProgress ?? tmdbStatus?.background_progress ?? null}
-            onOpen={handleOpenTitle}
             scrollTopRef={homeScrollTop}
           />
         ) : contentTypeFilter === 'guide' ? (
