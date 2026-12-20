@@ -19,14 +19,17 @@ A simple overview of new features and improvements.
 - Days in the TV guide without any program data are greyed out
 - Better IPTV uses less memory while it is left open
 - Home has a rotating banner and rows you can scroll sideways: what's on your favourite channels now, your favourite movies and series, and today's genres
+- The player window opens right away, before the picture has started
 
 ### Fixes
 
 - Fixed a playlist refresh clearing a whole section when the provider sent an empty answer
+- Fixed some live channels playing sound but no picture for a while after they start (Issue: #122)
 
 ### Thanks
 
 - **@RyanBeckett** for watch progress, Play on series, the new now-playing bar, the new Home, the 4K badge, greyed-out guide days and lower memory use (#97, #104, #107, #110, #111, #112, #118, #121)
+- **@dageekkid** for reporting live channels with sound but no picture on macOS (#122)
 
 ## Version 3.5.1 (December 18, 2026)
 

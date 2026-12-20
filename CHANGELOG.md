@@ -46,6 +46,9 @@ This file is a developer-changelog, aimed towards development changes.
 
 - **Xtream refresh: a section the provider answers empty is no longer deleted** - `refresh_playlist` only refused a refresh with no channels at all, so a provider answering `[]` for one stream list (live, VOD or series) while the others came back made `merge_channels` delete every stored row of that kind, favourites included, and report success. The refresh now passes `ExpectedSections` (the `content_type`s the profile has, `get_playlist_content_types`) to `fetch_xtream_channels_with_progress`; `fetch_section` asks for an expected list once more when it comes back empty and fails the fetch if it is empty again, before anything is written. The viewer sees "The provider sent no live channels, though this profile has some. Nothing was changed. Try refreshing again later." Imports expect nothing; M3U keeps the whole-list check
 
+- **mpv no longer resumes on its own, and its window opens at once** - a viewer's `mpv.conf` with `save-position-on-quit=yes` saved a position for live addresses too, and the next start of the channel resumed there: on an HLS (`.m3u8`) live stream mpv seeks into the live window and waits for the stream to reach the saved point, so sound played and the window (created with the first video frame) appeared about 25 s later (log in #122: `AO` at 0.4 s, `VO` at 24.6 s, `playback restart complete @ 75.12`). `apply_args` now passes `--resume-playback=no`: where playback starts is the app's to say (`--start` from watch progress). It also passes `--force-window=yes`, so the window is there before the first frame
+  - Thanks to @dageekkid (#122)
+
 ## [3.5.1] - 2026-12-18
 
 ### Fixed
