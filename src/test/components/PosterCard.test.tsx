@@ -27,6 +27,31 @@ describe('PosterCard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Play Past Lives' }));
     expect(onPlay).toHaveBeenCalledWith(series);
   });
+  it("wears a 4K badge when the provider marks the title 4K, beside a series' tag", () => {
+    const { rerender } = render(<PosterCard channel={movie} onOpen={vi.fn()} />);
+    expect(screen.queryByText('4K')).toBeNull();
+    rerender(<PosterCard channel={{ ...movie, name: 'Dune [UHD]' }} onOpen={vi.fn()} />);
+    expect(screen.getByText('4K')).toBeInTheDocument();
+    rerender(
+      <PosterCard
+        channel={{ ...movie, content_type: 'series', group_name: '4K Series' }}
+        onOpen={vi.fn()}
+      />
+    );
+    expect(screen.getByText('4K')).toBeInTheDocument();
+    expect(screen.getByText('Series')).toBeInTheDocument();
+  });
+  it('shows no badge on a blocked card', () => {
+    render(
+      <PosterCard
+        channel={{ ...movie, name: 'Dune 4K' }}
+        onOpen={vi.fn()}
+        isBlocked
+        parentalVisibility="blur"
+      />
+    );
+    expect(screen.queryByText('4K')).toBeNull();
+  });
   it('does not render the artwork in lock mode and asks for the PIN', () => {
     const onOpen = vi.fn();
     const { container } = render(

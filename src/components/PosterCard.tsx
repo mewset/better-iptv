@@ -2,6 +2,7 @@ import { memo, useEffect, useState } from 'react';
 import { useChannelLogo } from '../hooks/useChannelLogo';
 import { Play, Star, Lock, Check } from 'lucide-react';
 import type { Channel } from '../types';
+import { isFourK } from '../lib/fourK';
 import { ColorBars } from './ColorBars';
 import { metaLine, votesText } from '../lib/tmdb';
 import type { TmdbCard } from '../lib/tauri';
@@ -53,6 +54,8 @@ export const PosterCard = memo(function PosterCard({
   const { src: logoSrc, onError: onLogoError } = useChannelLogo(channel);
   const [fit, setFit] = useState<'cover' | 'contain'>('cover');
   const isSeries = channel.content_type === 'series';
+  // The provider's own 4K mark, in the name or the category (`isFourK`)
+  const fourK = isFourK(channel);
   // How far through: a film's own progress, a series' episode left part-way
   const progress = useProgressStore((s) =>
     isSeries ? s.index.latestByChannel.get(channel.id) : s.index.byKey.get(progressKey(channel.id))
@@ -120,10 +123,19 @@ export const PosterCard = memo(function PosterCard({
           )
         )}
 
-        {isSeries && !blocked && (
-          <span className="absolute bottom-2 left-2 rounded-full bg-bg/70 px-2 py-0.5 text-[11px] font-semibold text-text">
-            Series
-          </span>
+        {!blocked && (isSeries || fourK) && (
+          <div className="absolute bottom-2 left-2 flex gap-1">
+            {fourK && (
+              <span className="rounded-full bg-accent px-2 py-0.5 text-[11px] font-bold text-on-accent">
+                4K
+              </span>
+            )}
+            {isSeries && (
+              <span className="rounded-full bg-bg/70 px-2 py-0.5 text-[11px] font-semibold text-text">
+                Series
+              </span>
+            )}
+          </div>
         )}
 
         {!blocked && watched && (
