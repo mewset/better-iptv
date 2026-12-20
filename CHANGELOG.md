@@ -5,6 +5,22 @@ This file is a developer-changelog, aimed towards development changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Watch progress: resume, watched marks and next up** - the app did not know what had been watched (`watch_history` exists but nothing writes it). Now:
+  - MPV is started with `--input-ipc-server` (a socket per app process; a named pipe on Windows). While a film or episodes play, a background task asks it every 5 s for `time-pos`, `duration` and `playlist-pos` (`playback::ipc`) and saves the position per film and episode in `watch_progress` (keyed by channel and episode id, '' for a film; rows go with their channel). Before MPV is replaced or stopped from the app the position is saved once more, waiting at most 2 s on the player (`record_now`); a 5 s tick is skipped while the last save still waits, so a player that stops answering does not pile up threads (on Windows the pipe read has no timeout of its own)
+  - Less than 30 s in is not kept; past 90 % counts as watched, and so does an episode MPV was seen playing (it knew its length) and then moved on from by exactly one entry: the episode ended, or Next (`progress::step`). A jump from the player's episode list marks nothing, nor does an entry MPV could not open
+  - Resume: `play_channel`, `play_episode_with_season` (which also takes the series' channel id) and `play_series_episodes` take `start_secs`, passed to MPV as a per-file option (`--{ --start=N url --}`) so the rest of a queue still starts at the beginning. A film picks up where it was left; the detail page says "Resume from 42:10", with "Start over" and the time left
+  - Watched marks: a toggle on a film's page and on each episode row, "Mark season watched", progress bars on posters and episode thumbnails, a mark on watched films (`get_watch_progress`, `set_watched`)
+  - A series carries on from the episode played last: the one left part-way ("Resume S2 E4 · 12:30"), else the first unwatched one after it ("Play S2 E5"), else the first unwatched, else the first; the page opens on that season (`lib/watchProgress.ts`). "Played last" is `watch_progress.played_at`, written by playback only, so a mark made by hand never moves where a series carries on
+  - M3U episodes are keyed by their `series_episodes` id; `replace_series_episodes` now keeps the ids of the episodes still listed (by series, season and episode), so progress survives a playlist refresh
+  - Thanks to @RyanBeckett (#107)
+
+### Changed
+
+- **Play on a series plays it** - a series' Play (posters, the banner and the pick on Home) opened its page. It now plays where the series' page would carry on (`nextUp` above): the episode left part-way, from its position; else the next unwatched; else the first, with the rest of the series queued behind it (`lib/seriesQueue.ts`: into the next seasons, specials only when starting in them, up to 60, each titled "S2 E5 · Name"). Clicking the poster itself still opens the page, and the banner gets **More info** beside Play for that. A series card (Favorites, search, category rows) and Enter on it still open the page (`handleActivateChannel`). If the provider fails to answer, the page opens instead
+  - Thanks to @RyanBeckett (#110)
+
 ### Fixed
 
 - **Xtream refresh: a section the provider answers empty is no longer deleted** - `refresh_playlist` only refused a refresh with no channels at all, so a provider answering `[]` for one stream list (live, VOD or series) while the others came back made `merge_channels` delete every stored row of that kind, favourites included, and report success. The refresh now passes `ExpectedSections` (the `content_type`s the profile has, `get_playlist_content_types`) to `fetch_xtream_channels_with_progress`; `fetch_section` asks for an expected list once more when it comes back empty and fails the fetch if it is empty again, before anything is written. The viewer sees "The provider sent no live channels, though this profile has some. Nothing was changed. Try refreshing again later." Imports expect nothing; M3U keeps the whole-list check

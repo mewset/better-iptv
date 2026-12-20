@@ -6,9 +6,18 @@ A simple overview of new features and improvements.
 
 ## Unreleased
 
+### New Features
+
+- Added watch progress: movies and episodes resume where you left off, and watched ones get a mark. You can also mark them yourself, a whole season at once
+- Play on a series now starts the next episode, or resumes the one you left part-way. Click the poster or More info to open the series page
+
 ### Fixes
 
 - Fixed a playlist refresh clearing a whole section when the provider sent an empty answer
+
+### Thanks
+
+- **@RyanBeckett** for watch progress and Play on series (#107, #110)
 
 ## Version 3.5.1 (December 18, 2026)
 
