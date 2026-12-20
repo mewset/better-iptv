@@ -239,6 +239,34 @@ describe('useChannelPlayback start guard and failure toast', () => {
     }
   });
 
+  it("drops the player's answer about what a start replaced meanwhile", async () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useChannelPlayback());
+      await act(async () => {
+        await result.current.play(svt1);
+      });
+      // The old player answers only after the next start
+      let answer!: (state: { paused: boolean; playlist_pos: number }) => void;
+      vi.mocked(playerState).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      const tv4: Channel = { ...svt1, id: 2, name: 'TV4' };
+      await act(async () => {
+        await result.current.play(tv4);
+      });
+      await act(async () => answer({ paused: true, playlist_pos: 3 }));
+      expect(useNowPlayingStore.getState()).toMatchObject({
+        info: { kind: 'live', channel: tv4 },
+        paused: false,
+        playlistPos: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows no toast when MPV was simply closed', async () => {
     vi.useFakeTimers();
     try {

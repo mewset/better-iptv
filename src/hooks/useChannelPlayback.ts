@@ -111,11 +111,14 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
           useNowPlayingStore.getState().setInfo(null);
         } else {
           // The dock follows the player: paused (also from MPV itself), and
-          // which episode of a queue plays
+          // which episode of a queue plays. An answer about what a start has
+          // replaced meanwhile is dropped.
+          const asked = useNowPlayingStore.getState().info;
           const player = await playerState().catch(() => null);
           const dock = useNowPlayingStore.getState();
           if (
             player &&
+            dock.info === asked &&
             (player.paused !== dock.paused || player.playlist_pos !== dock.playlistPos)
           ) {
             dock.setPlayer(player.paused, player.playlist_pos);

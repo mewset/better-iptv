@@ -98,6 +98,10 @@ export const NowPlayingBar = memo(function NowPlayingBar({
     eyebrow = playing?.code ? `${owner.name} · ${playing.code}` : owner.name;
     title = playing?.name || channel.name;
     if (playing) [fraction, left] = timeLeft(progress.byKey.get(progressKey(owner.id, playing.id)));
+  } else if (channel.content_type === 'series') {
+    // Episodes the dock was given no queue for: only the stand-in's title
+    eyebrow = 'Series';
+    title = channel.name;
   } else {
     eyebrow = 'Film';
     title = card?.title || owner.name;

@@ -256,6 +256,14 @@ describe('NowPlayingBar', () => {
       expect(screen.getByText('40 min left')).toBeInTheDocument();
     });
 
+    it('names an episode started without a queue by its title, not as a film', () => {
+      useNowPlayingStore.getState().setInfo(null);
+      render(<NowPlayingBar now={now} channel={standIn} onStop={vi.fn()} />);
+      expect(screen.getByText('Series')).toBeInTheDocument();
+      expect(screen.getByText(standIn.name)).toBeInTheDocument();
+      expect(screen.queryByText('Film')).toBeNull();
+    });
+
     it('falls back to the stand-in title past the end of the queue', () => {
       useNowPlayingStore.getState().setPlayer(false, 5);
       render(<NowPlayingBar now={now} channel={standIn} onStop={vi.fn()} />);
