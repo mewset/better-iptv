@@ -261,6 +261,16 @@ impl MpvPlayer {
             }
         }
 
+        // Where playback starts is the app's to say (`--start` when resuming).
+        // A position saved by the viewer's own mpv.conf (save-position-on-quit)
+        // would otherwise start a live channel at an old point and leave it
+        // waiting, with sound and no picture, for the stream to reach it (#122).
+        cmd.arg("--resume-playback=no");
+
+        // The window opens at once rather than with the first picture, so a
+        // stream that is slow to start, or has sound only, can be seen and closed.
+        cmd.arg("--force-window=yes");
+
         // Fullscreen
         if options.start_fullscreen {
             cmd.arg("--fullscreen");
@@ -956,6 +966,23 @@ mod tests {
             .into_iter()
             .filter(|a| a.starts_with("--vo=") || a.starts_with("--profile="))
             .collect()
+    }
+
+    #[test]
+    fn mpv_never_resumes_on_its_own() {
+        // A position the viewer's mpv.conf saved (save-position-on-quit) made
+        // a live channel start at an old point and wait for the stream to
+        // reach it, with sound and no picture (#122). The app passes where
+        // to start; mpv's own resume would compete with it.
+        assert!(args_of(&bare_options()).contains(&"--resume-playback=no".to_string()));
+    }
+
+    #[test]
+    fn the_window_opens_before_the_picture() {
+        // mpv opens its window only once it has video: until then a stream
+        // that is slow to start, or has sound only, plays with nothing to
+        // see or close.
+        assert!(args_of(&bare_options()).contains(&"--force-window=yes".to_string()));
     }
 
     #[test]
