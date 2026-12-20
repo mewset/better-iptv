@@ -200,6 +200,23 @@ export async function playSeriesEpisodes(
   );
 }
 
+/** What the now-playing dock shows of the player. */
+export interface PlayerState {
+  paused: boolean;
+  /** Which file of the playlist plays (the episode, in a queue of them). */
+  playlist_pos: number;
+}
+
+/** Whether the player is paused and which entry plays; null without a player. */
+export async function playerState(): Promise<PlayerState | null> {
+  return await invoke('player_state');
+}
+
+/** Pause or resume the player; whether it took it. */
+export async function playerSetPaused(paused: boolean): Promise<boolean> {
+  return await invoke('player_set_paused', { paused });
+}
+
 // ========== Watch progress ==========
 
 /** Where a film or an episode was left. */

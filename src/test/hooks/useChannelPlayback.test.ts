@@ -7,8 +7,10 @@ import {
   playChannel,
   playEpisodeWithSeason,
   getPlaybackStatus,
+  playerState,
   stopPlayback,
 } from '../../lib/tauri';
+import { useNowPlayingStore } from '../../stores/now-playing-store';
 import { resetPlaybackGuard } from '../../lib/playGuard';
 import { useProgressStore } from '../../stores/progress-store';
 import { indexProgress } from '../../lib/watchProgress';
@@ -20,6 +22,7 @@ vi.mock('../../lib/tauri', () => ({
   getPlaybackStatus: vi.fn().mockResolvedValue({ playing: false, failure: null }),
   playEpisodeWithSeason: vi.fn(),
   playSeriesEpisodes: vi.fn().mockResolvedValue('main'),
+  playerState: vi.fn().mockResolvedValue(null),
 }));
 
 describe('useChannelPlayback.playLocalEpisodes', () => {
@@ -210,6 +213,32 @@ describe('useChannelPlayback start guard and failure toast', () => {
     }
   });
 
+  it('the dock follows the player: paused, and which entry plays', async () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useChannelPlayback());
+      await act(async () => {
+        await result.current.play(svt1);
+      });
+      expect(useNowPlayingStore.getState().info).toEqual({ kind: 'live', channel: svt1 });
+      vi.mocked(playerState).mockResolvedValue({ paused: true, playlist_pos: 2 });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(useNowPlayingStore.getState()).toMatchObject({ paused: true, playlistPos: 2 });
+
+      // Ended: the dock forgets what played
+      vi.mocked(getPlaybackStatus).mockResolvedValue({ playing: false, failure: null });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(useNowPlayingStore.getState().info).toBeNull();
+    } finally {
+      vi.mocked(playerState).mockResolvedValue(null);
+      vi.useRealTimers();
+    }
+  });
+
   it('shows no toast when MPV was simply closed', async () => {
     vi.useFakeTimers();
     try {
@@ -342,6 +371,30 @@ describe('useChannelPlayback sends ids and episodes, never stream URLs', () => {
       await result.current.playEpisode('901', 'mkv', 'Pilot', xtream);
     });
     expect(usePlayerStore.getState().currentChannel).toEqual(svt1);
+  });
+
+  it('an episode start gives the dock its series and queue', async () => {
+    const series: Channel = { id: 10, name: 'Show', content_type: 'series', is_favorite: false };
+    const queued = { series, queue: [{ id: '901', code: 'S1 E1', name: 'Pilot' }] };
+    useNowPlayingStore.getState().setPlayer(true, 4);
+    const { result } = renderHook(() => useChannelPlayback());
+    await act(async () => {
+      await result.current.playEpisode(
+        '901',
+        'mkv',
+        'Pilot',
+        xtream,
+        undefined,
+        10,
+        undefined,
+        queued
+      );
+    });
+    expect(useNowPlayingStore.getState()).toMatchObject({
+      info: { kind: 'episode', ...queued },
+      paused: false,
+      playlistPos: 0,
+    });
   });
 
   it('a season start replaces what was playing in the dock', async () => {

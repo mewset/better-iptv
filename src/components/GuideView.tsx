@@ -306,7 +306,7 @@ function DetailPanel({
       aria-label="Selected programme"
       className={cn(
         'absolute left-1/2 z-20 flex w-[min(880px,calc(100%-80px))] -translate-x-1/2 items-center gap-4 rounded-[18px] border border-border-strong bg-surface/85 p-3 shadow-[0_20px_50px_rgba(0,0,0,.5)] backdrop-blur-2xl no-backdrop:bg-surface',
-        dockVisible ? 'bottom-[112px]' : 'bottom-6'
+        dockVisible ? 'bottom-[128px]' : 'bottom-6'
       )}
     >
       <div className="relative h-[52px] w-[52px] shrink-0 overflow-hidden rounded-xl bg-surface-2">

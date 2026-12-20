@@ -1,5 +1,6 @@
 import type { Episode, SeriesInfo } from '../types';
 import { episodesInOrder } from './watchProgress';
+import type { DockEpisode } from '../stores/now-playing-store';
 
 /** An episode queued in the player: its id, its title there, its container. */
 export type QueuedEpisode = { id: string; title: string; extension: string };
@@ -30,4 +31,24 @@ export function queueFrom(
       title: `S${season} E${episode.episode_num} · ${titleOf(episode)}`,
       extension: episode.container_extension,
     }));
+}
+
+/**
+ * The now-playing dock's names for queued episodes, in the queue's order:
+ * "S2 E5" and the episode's own name. An id the series does not list (it
+ * changed since) keeps its place with no code, so the dock's index into the
+ * player's playlist stays right.
+ */
+export function dockQueue(
+  series: SeriesInfo,
+  episodeIds: string[],
+  nameOf: (episode: Episode) => string
+): DockEpisode[] {
+  const byId = new Map(episodesInOrder(series).map((e) => [e.episode.id, e]));
+  return episodeIds.map((id) => {
+    const found = byId.get(id);
+    return found
+      ? { id, code: `S${found.season} E${found.episode.episode_num}`, name: nameOf(found.episode) }
+      : { id, code: '', name: '' };
+  });
 }

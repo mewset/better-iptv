@@ -5,6 +5,7 @@ import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
 import MainScreen from '../../components/MainScreen';
 import { usePlayerStore } from '../../stores/player-store';
 import { useEpgStore } from '../../stores/epg-store';
+import { useNowPlayingStore } from '../../stores/now-playing-store';
 import type { Channel, Playlist } from '../../types';
 import { renderSettled } from '../renderSettled';
 
@@ -350,7 +351,9 @@ describe('MainScreen: Series hero', () => {
     mockedInvoke.mockImplementation(async (cmd: string, args?: InvokeArgs) =>
       cmd === 'get_series_info'
         ? { seasons: [], info: { name: 'Newest Show' }, episodes: { '1': [pilot] } }
-        : fallback(cmd, args)
+        : cmd === 'play_episode_with_season'
+          ? 'main'
+          : fallback(cmd, args)
     );
   }
 
@@ -361,6 +364,14 @@ describe('MainScreen: Series hero', () => {
     fireEvent.click(within(hero).getByRole('button', { name: 'Play Newest Show' }));
     await waitFor(() => expect(calls('play_episode_with_season')).toHaveLength(1));
     expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
+    // The dock names the queued episode from the series
+    await waitFor(() =>
+      expect(useNowPlayingStore.getState().info).toMatchObject({
+        kind: 'episode',
+        series: { id: newestShow.id },
+        queue: [{ id: '901', code: 'S1 E1', name: 'Pilot' }],
+      })
+    );
   });
 
   it('a series in Favorites opens its page from its card, as before', async () => {

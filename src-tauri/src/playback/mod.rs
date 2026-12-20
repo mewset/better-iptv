@@ -4,7 +4,9 @@ pub mod progress;
 
 use crate::error::AppError;
 use mpv::{MpvPlaybackOptions, MpvPlayer, PlaybackStatus, PlayerWindow};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// The MPV controller shared between commands.
 pub type SharedPlayer = Arc<Mutex<MpvPlayer>>;
@@ -111,6 +113,60 @@ pub async fn status(player: SharedPlayer) -> Result<PlaybackStatus, AppError> {
         Ok(mpv.status())
     })
     .await?
+}
+
+/// The longest the now-playing dock waits on the player. A player that is
+/// alive but does not answer (a Windows pipe read has no timeout of its own)
+/// must not hold anything up.
+const ASK_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Clears a busy flag when the call it guards ends, also on a panic.
+pub(crate) struct ClearOnDrop(pub(crate) &'static AtomicBool);
+
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Ask the player something, waiting at most `ASK_DEADLINE`. While the last
+/// ask of the same kind still waits on the player, this one is skipped
+/// (None), so a player that stops answering never piles up waiting threads.
+async fn ask_player<T: Send + 'static>(
+    busy: &'static AtomicBool,
+    ask: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    if busy.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let task = tokio::task::spawn_blocking(move || {
+        let _clear = ClearOnDrop(busy);
+        ask()
+    });
+    match tokio::time::timeout(ASK_DEADLINE, task).await {
+        Ok(answer) => answer.ok().flatten(),
+        Err(_) => {
+            log::debug!("The player did not answer in time");
+            None
+        }
+    }
+}
+
+/// Whether the player is paused and which playlist entry plays, for the
+/// now-playing dock; None without a player that answers.
+pub async fn player_state() -> Option<ipc::PlayerState> {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    ask_player(&BUSY, || ipc::player_state(&ipc::socket_path())).await
+}
+
+/// Pause or resume the player; whether it took it.
+pub async fn set_paused(paused: bool) -> bool {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    ask_player(&BUSY, move || {
+        ipc::set_property(&ipc::socket_path(), "pause", serde_json::json!(paused)).then_some(())
+    })
+    .await
+    .is_some()
 }
 
 /// Check if MPV is installed on the system (runs `mpv --version`).

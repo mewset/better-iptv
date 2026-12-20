@@ -2,7 +2,7 @@ use crate::commands::{progress, with_db};
 use crate::db::queries;
 use crate::error::AppError;
 use crate::playback::mpv::PlayerWindow;
-use crate::playback::{self, PlaybackSettings};
+use crate::playback::{self, ipc, PlaybackSettings};
 use crate::state::{AppState, CurrentChannel};
 use log::info;
 use tauri::State;
@@ -136,6 +136,19 @@ pub async fn stop_playback(state: State<'_, AppState>) -> Result<(), AppError> {
     info!("Playback stopped");
 
     Ok(())
+}
+
+/// Whether the player is paused and which playlist entry plays, for the
+/// now-playing dock; null without a player.
+#[tauri::command]
+pub async fn player_state() -> Result<Option<ipc::PlayerState>, AppError> {
+    Ok(playback::player_state().await)
+}
+
+/// Pause or resume the player from the now-playing dock; whether it took it.
+#[tauri::command]
+pub async fn player_set_paused(paused: bool) -> Result<bool, AppError> {
+    Ok(playback::set_paused(paused).await)
 }
 
 /// Whether MPV is still playing, and if it stopped on a failure, whether the

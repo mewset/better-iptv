@@ -5,6 +5,7 @@ import {
   getPlaybackStatus,
   playEpisodeWithSeason,
   playSeriesEpisodes,
+  playerState,
   type PlaybackStatus,
   type PlaylistEpisode,
 } from '../lib/tauri';
@@ -14,6 +15,7 @@ import { beginPlaybackStart, endPlaybackStart } from '../lib/playGuard';
 import type { Channel, Playlist } from '../types';
 import { useProgressStore } from '../stores/progress-store';
 import { progressKey, resumeSecs } from '../lib/watchProgress';
+import { useNowPlayingStore, type QueuedSeries } from '../stores/now-playing-store';
 
 /**
  * Hook result for channel playback
@@ -35,10 +37,17 @@ interface UseChannelPlaybackResult {
     playlist: Playlist,
     remainingEpisodes?: PlaylistEpisode[],
     seriesChannelId?: number,
-    startSecs?: number
+    startSecs?: number,
+    /** The series and its queue as the dock names them */
+    queued?: QueuedSeries
   ) => Promise<void>;
   /** Play stored M3U episodes by database id, in the order given */
-  playLocalEpisodes: (episodeIds: number[], title: string, startSecs?: number) => Promise<void>;
+  playLocalEpisodes: (
+    episodeIds: number[],
+    title: string,
+    startSecs?: number,
+    queued?: QueuedSeries
+  ) => Promise<void>;
 }
 
 /** Why mpv exited by itself, after "Couldn't play X." in the toast. */
@@ -57,6 +66,11 @@ const FAILURE_TEXT: Record<NonNullable<PlaybackStatus['failure']>, string> = {
  */
 function episodeChannel(title: string): Channel {
   return { id: -1, name: title, content_type: 'series', is_favorite: false };
+}
+
+/** The dock's record of episodes that started: their series and queue. */
+function recordEpisodes(queued: QueuedSeries | undefined) {
+  useNowPlayingStore.getState().setInfo(queued ? { kind: 'episode', ...queued } : null);
 }
 
 /**
@@ -94,6 +108,18 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
             showToast(`Couldn't play ${name}. ${FAILURE_TEXT[status.failure]}`);
           }
           playbackEnded();
+          useNowPlayingStore.getState().setInfo(null);
+        } else {
+          // The dock follows the player: paused (also from MPV itself), and
+          // which episode of a queue plays
+          const player = await playerState().catch(() => null);
+          const dock = useNowPlayingStore.getState();
+          if (
+            player &&
+            (player.paused !== dock.paused || player.playlist_pos !== dock.playlistPos)
+          ) {
+            dock.setPlayer(player.paused, player.playlist_pos);
+          }
         }
       } catch (err) {
         logger.error('Failed to check playback status:', err);
@@ -139,6 +165,9 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
         const opened = await tauriPlayChannel(channel.id, start);
         if (opened === 'main') {
           setCurrentChannel(channel);
+          useNowPlayingStore
+            .getState()
+            .setInfo({ kind: channel.content_type === 'live' ? 'live' : 'film', channel });
           setIsPlaying(true);
         }
       } catch (err) {
@@ -161,7 +190,8 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
       playlist: Playlist,
       remainingEpisodes?: PlaylistEpisode[],
       seriesChannelId?: number,
-      startSecs?: number
+      startSecs?: number,
+      queued?: QueuedSeries
     ) => {
       if (!playlist.url || !playlist.xtream_username || !playlist.xtream_password) {
         logger.error('Missing Xtream credentials');
@@ -183,6 +213,7 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
         );
         if (opened === 'main') {
           setCurrentChannel(episodeChannel(title));
+          recordEpisodes(queued);
           setIsPlaying(true);
         }
       } catch (err) {
@@ -198,12 +229,13 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
 
   // Play stored M3U episodes (grouped at import) by database id
   const playLocalEpisodes = useCallback(
-    async (episodeIds: number[], title: string, startSecs?: number) => {
+    async (episodeIds: number[], title: string, startSecs?: number, queued?: QueuedSeries) => {
       if (!beginPlaybackStart()) return;
       try {
         const opened = await playSeriesEpisodes(episodeIds, startSecs);
         if (opened === 'main') {
           setCurrentChannel(episodeChannel(title));
+          recordEpisodes(queued);
           setIsPlaying(true);
         }
       } catch (err) {

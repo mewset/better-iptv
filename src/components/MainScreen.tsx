@@ -40,7 +40,7 @@ import TmdbMatchModal from './modals/TmdbMatchModal';
 import { cardFromDetails, homeGateOpen } from '../lib/tmdb';
 import type { Channel, Episode, SeriesInfo } from '../types';
 import { fetchSeriesInfo } from '../lib/seriesInfo';
-import { queueFrom } from '../lib/seriesQueue';
+import { dockQueue, queueFrom } from '../lib/seriesQueue';
 import { cleanEpisodeTitle } from '../lib/episodeTitle';
 import { finaleOf, nextUp } from '../lib/watchProgress';
 import { useProgressStore } from '../stores/progress-store';
@@ -679,6 +679,14 @@ export default function MainScreen() {
           cleanEpisodeTitle(ep.title, names) || `Episode ${ep.episode_num}`;
         const queue = queueFrom(info, up.episode.id, titleOf);
         const title = up.episode.title || titleOf(up.episode);
+        const queued = {
+          series: channel,
+          queue: dockQueue(
+            info,
+            queue.map((e) => e.id),
+            titleOf
+          ),
+        };
         if (
           currentPlaylist.url &&
           currentPlaylist.xtream_username &&
@@ -691,13 +699,15 @@ export default function MainScreen() {
             currentPlaylist,
             queue,
             channel.id,
-            up.resumeSecs
+            up.resumeSecs,
+            queued
           );
         } else {
           await playLocalEpisodesAction(
             queue.map((e) => Number(e.id)),
             title,
-            up.resumeSecs
+            up.resumeSecs,
+            queued
           );
         }
       } catch (err) {
@@ -773,6 +783,24 @@ export default function MainScreen() {
       if (!currentPlaylist) return;
       // The series the episodes belong to, for watch progress
       const seriesChannelId = detailChannel?.id;
+      const ids =
+        remainingEpisodes && remainingEpisodes.length > 0
+          ? remainingEpisodes.map((ep) => ep.id)
+          : [episodeId];
+      // The page's series, for the dock's names of the queued episodes
+      const series = usePlayerStore.getState().currentSeries;
+      const names = [detailChannel?.name ?? '', series?.info.name ?? ''];
+      const queued =
+        detailChannel && series
+          ? {
+              series: detailChannel,
+              queue: dockQueue(
+                series,
+                ids,
+                (ep) => cleanEpisodeTitle(ep.title, names) || `Episode ${ep.episode_num}`
+              ),
+            }
+          : undefined;
       try {
         if (
           currentPlaylist.url &&
@@ -786,15 +814,11 @@ export default function MainScreen() {
             currentPlaylist,
             remainingEpisodes,
             seriesChannelId,
-            startSecs
+            startSecs,
+            queued
           );
         } else {
-          const ids = (
-            remainingEpisodes && remainingEpisodes.length > 0
-              ? remainingEpisodes.map((ep) => ep.id)
-              : [episodeId]
-          ).map(Number);
-          await playLocalEpisodesAction(ids, title, startSecs);
+          await playLocalEpisodesAction(ids.map(Number), title, startSecs, queued);
         }
       } catch (err) {
         logger.error('Failed to play episode:', err);

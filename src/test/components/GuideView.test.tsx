@@ -511,7 +511,7 @@ describe('GuideView', () => {
     renderGuide({ dockVisible: true });
     fireEvent.click(await screen.findByRole('button', { name: blockName(airing, 'SVT1') }));
     expect(screen.getByRole('region', { name: 'Selected programme' }).className).toContain(
-      'bottom-[112px]'
+      'bottom-[128px]'
     );
   });
 

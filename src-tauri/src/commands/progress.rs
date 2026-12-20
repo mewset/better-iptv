@@ -5,6 +5,7 @@ use crate::commands::with_db;
 use crate::error::AppError;
 use crate::playback::ipc;
 use crate::playback::progress::{self, Session, WatchProgress};
+use crate::playback::ClearOnDrop;
 use crate::state::AppState;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -60,15 +61,6 @@ fn record_blocking(state: &AppState) {
 /// Save where the current session is now, waiting at most `RECORD_DEADLINE`.
 pub async fn record_now(state: &AppState) {
     record_within_deadline(state, None).await;
-}
-
-/// Clears a busy flag when the save it guards ends, also on a panic.
-struct ClearOnDrop(&'static AtomicBool);
-
-impl Drop for ClearOnDrop {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
 }
 
 /// A save past the deadline goes on in the background and is dropped by
