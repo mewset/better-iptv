@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import { newestTitles } from '../../lib/newestTitle';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
 import MainScreen from '../../components/MainScreen';
 import { usePlayerStore } from '../../stores/player-store';
 import { useEpgStore } from '../../stores/epg-store';
@@ -321,19 +321,58 @@ describe('MainScreen: Series hero', () => {
     usePlayerStore.getState().setChannels([olderShow, newestShow]);
   });
 
-  it('shows the hero for the newest series with an Open button', async () => {
+  it('shows the hero for the newest series with Play and More info', async () => {
     await renderSettled(<MainScreen />);
     const hero = await screen.findByRole('region', { name: 'Recently added' });
     expect(within(hero).getByRole('heading', { name: 'Newest Show' })).toBeInTheDocument();
-    expect(within(hero).getByRole('button', { name: 'Open Newest Show' })).toBeInTheDocument();
+    expect(within(hero).getByRole('button', { name: 'Play Newest Show' })).toBeInTheDocument();
   });
 
-  it("the hero's Open button opens the detail view instead of playing", async () => {
+  it("the hero's More info opens the detail view instead of playing", async () => {
     await renderSettled(<MainScreen />);
     const hero = await screen.findByRole('region', { name: 'Recently added' });
-    fireEvent.click(within(hero).getByRole('button', { name: 'Open Newest Show' }));
+    fireEvent.click(within(hero).getByRole('button', { name: 'More info about Newest Show' }));
     expect(await screen.findByRole('button', { name: 'Back' })).toBeInTheDocument();
     expect(calls('play_channel')).toHaveLength(0);
+  });
+
+  /** The series has one episode, so a Play that plays it has something to play. */
+  function withPilot() {
+    const pilot = {
+      id: '901',
+      episode_num: 1,
+      title: 'Pilot',
+      container_extension: 'mkv',
+      season: 1,
+      info: {},
+    };
+    const fallback = mockedInvoke.getMockImplementation()!;
+    mockedInvoke.mockImplementation(async (cmd: string, args?: InvokeArgs) =>
+      cmd === 'get_series_info'
+        ? { seasons: [], info: { name: 'Newest Show' }, episodes: { '1': [pilot] } }
+        : fallback(cmd, args)
+    );
+  }
+
+  it("a series' Play button plays its first episode, without opening the page", async () => {
+    withPilot();
+    await renderSettled(<MainScreen />);
+    const hero = await screen.findByRole('region', { name: 'Recently added' });
+    fireEvent.click(within(hero).getByRole('button', { name: 'Play Newest Show' }));
+    await waitFor(() => expect(calls('play_episode_with_season')).toHaveLength(1));
+    expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
+  });
+
+  it('a series in Favorites opens its page from its card, as before', async () => {
+    withPilot();
+    act(() => {
+      usePlayerStore.getState().setChannels([olderShow, { ...newestShow, is_favorite: true }]);
+      usePlayerStore.setState({ contentTypeFilter: 'favorites' });
+    });
+    await renderSettled(<MainScreen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Newest Show' }));
+    expect(await screen.findByRole('button', { name: 'Back' })).toBeInTheDocument();
+    expect(calls('play_episode_with_season')).toHaveLength(0);
   });
 
   it('hides the hero when a search query is active', async () => {
