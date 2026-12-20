@@ -50,6 +50,7 @@ function sameEntries(a: WatchProgress[], b: WatchProgress[]): boolean {
       x.channel_id !== y.channel_id ||
       x.episode_id !== y.episode_id ||
       x.updated_at !== y.updated_at ||
+      x.played_at !== y.played_at ||
       x.watched !== y.watched ||
       x.position_secs !== y.position_secs
     )

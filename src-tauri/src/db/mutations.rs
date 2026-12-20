@@ -129,12 +129,23 @@ pub fn insert_series_episodes(
     series_channel_id: i64,
     episodes: &[EpisodeInput],
 ) -> Result<()> {
+    insert_episode_rows(conn, series_channel_id, episodes, |_| None)
+}
+
+/// Insert episodes, each under the id `id_for` gives it, or a new id for `None`.
+fn insert_episode_rows(
+    conn: &Connection,
+    series_channel_id: i64,
+    episodes: &[EpisodeInput],
+    mut id_for: impl FnMut(&EpisodeInput) -> Option<i64>,
+) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO series_episodes (series_channel_id, season, episode, title, url, logo)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO series_episodes (id, series_channel_id, season, episode, title, url, logo)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
     for ep in episodes {
         stmt.execute(params![
+            id_for(ep),
             series_channel_id,
             ep.season,
             ep.episode,
@@ -459,6 +470,34 @@ pub fn replace_series_episodes(
 
     let tx = crate::db::write_transaction(conn)?;
 
+    // An episode keeps its row id when its series still lists the same season
+    // and episode number, so what is keyed by that id (watch progress, the
+    // episode a queue started on) follows the episode through a refresh.
+    // Duplicates of one number take the old ids in their old order.
+    let mut old_ids: HashMap<(i64, i32, i32), std::collections::VecDeque<i64>> = HashMap::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT e.id, e.series_channel_id, e.season, e.episode FROM series_episodes e
+             JOIN channels c ON c.id = e.series_channel_id
+             WHERE c.playlist_id = ?1 ORDER BY e.id",
+        )?;
+        let rows = stmt.query_map(params![playlist_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i32>(2)?,
+                row.get::<_, i32>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, series, season, episode) = row?;
+            old_ids
+                .entry((series, season, episode))
+                .or_default()
+                .push_back(id);
+        }
+    }
+
     tx.execute(
         "DELETE FROM series_episodes
          WHERE series_channel_id IN (SELECT id FROM channels WHERE playlist_id = ?1)",
@@ -492,7 +531,11 @@ pub fn replace_series_episodes(
         );
         match lookup.get(&key) {
             Some(&series_id) => {
-                insert_series_episodes(&tx, series_id, &group.episodes)?;
+                insert_episode_rows(&tx, series_id, &group.episodes, |ep| {
+                    old_ids
+                        .get_mut(&(series_id, ep.season, ep.episode))
+                        .and_then(|ids| ids.pop_front())
+                })?;
                 written += group.episodes.len();
             }
             None => warn!(
@@ -1711,6 +1754,44 @@ mod tests {
         assert_eq!(
             episodes.iter().map(|e| e.episode).collect::<Vec<_>>(),
             vec![2, 3]
+        );
+    }
+
+    #[test]
+    fn replace_series_episodes_keeps_the_ids_of_episodes_still_listed() {
+        let conn = setup_test_db();
+        let pid = create_test_playlist(&conn, "M3U");
+        insert_series_groups(
+            &conn,
+            pid,
+            &[series_group(
+                pid,
+                "Dark",
+                "Series",
+                &[(1, 1), (1, 2), (1, 2)],
+            )],
+        )
+        .unwrap();
+        let series_id = get_channels(&conn, Some(pid)).unwrap()[0].id.unwrap();
+        let before = get_series_episodes(&conn, series_id).unwrap();
+        let id_of = |eps: &[SeriesEpisode], season: i32, episode: i32| -> Vec<i64> {
+            eps.iter()
+                .filter(|e| e.season == season && e.episode == episode)
+                .map(|e| e.id)
+                .collect()
+        };
+
+        // S01E01 is gone, both copies of S01E02 stay, S01E03 is new
+        let fresh = series_group(pid, "Dark", "Series", &[(1, 2), (1, 2), (1, 3)]);
+        merge_channels(&conn, pid, std::slice::from_ref(&fresh.channel), false).unwrap();
+        replace_series_episodes(&conn, pid, &[fresh]).unwrap();
+
+        let after = get_series_episodes(&conn, series_id).unwrap();
+        assert_eq!(id_of(&after, 1, 2), id_of(&before, 1, 2));
+        let new_id = id_of(&after, 1, 3)[0];
+        assert!(
+            before.iter().all(|e| e.id != new_id),
+            "a new episode never takes a removed episode's id"
         );
     }
 

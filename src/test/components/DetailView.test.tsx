@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import DetailView from '../../components/DetailView';
 import { usePlayerStore } from '../../stores/player-store';
 import type { Channel, Episode, SeriesInfo } from '../../types';
@@ -16,7 +16,15 @@ function progress(
   position_secs: number,
   watched = false
 ): WatchProgress {
-  return { channel_id, episode_id, position_secs, duration_secs: 2400, watched, updated_at: 1 };
+  return {
+    channel_id,
+    episode_id,
+    position_secs,
+    duration_secs: 2400,
+    watched,
+    updated_at: 1,
+    played_at: 1,
+  };
 }
 
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => {}) }));
@@ -212,7 +220,8 @@ describe('DetailView for a movie', () => {
       episodeId: null,
       watched: false,
     });
-    setProgress([]);
+    // A store write after the render: inside act, like any other update
+    act(() => setProgress([]));
   });
 
   it('marks a film watched', async () => {
@@ -302,8 +311,8 @@ describe('DetailView for a series', () => {
   it('carries on with the episode left part-way, on its season, from where it was', async () => {
     // The latest entry decides: episode 2, left part-way
     setProgress([
-      { ...progress(10, '12', 300), updated_at: 5 },
-      { ...progress(10, '11', 2300, true), updated_at: 4 },
+      { ...progress(10, '12', 300), updated_at: 5, played_at: 5 },
+      { ...progress(10, '11', 2300, true), updated_at: 4, played_at: 4 },
     ]);
     const { onPlayEpisode } = renderSeries();
     await screen.findByText('Pilot');
@@ -322,7 +331,7 @@ describe('DetailView for a series', () => {
       [{ id: '12', title: "Cat's in the Bag", extension: 'mp4' }],
       300
     );
-    setProgress([]);
+    act(() => setProgress([]));
   });
 
   it('marks a whole season watched', async () => {

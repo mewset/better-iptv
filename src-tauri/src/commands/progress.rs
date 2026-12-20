@@ -6,12 +6,17 @@ use crate::error::AppError;
 use crate::playback::ipc;
 use crate::playback::progress::{self, Session, WatchProgress};
 use crate::state::AppState;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::State;
 
 /// How often the background task asks MPV where it is.
 pub const RECORD_EVERY: Duration = Duration::from_secs(5);
+
+/// The longest a save holds anything up. A player that is alive but does not
+/// answer must not hang Stop or the next start: on Windows a pipe read has no
+/// timeout of its own, so the wait is bounded here, the same on every system.
+const RECORD_DEADLINE: Duration = Duration::from_secs(2);
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
@@ -51,10 +56,31 @@ fn record_blocking(state: &AppState) {
     }
 }
 
-/// Save where the current session is now.
+/// Save where the current session is now, waiting at most `RECORD_DEADLINE`.
 pub async fn record_now(state: &AppState) {
+    record_within_deadline(state, None).await;
+}
+
+/// Clears a busy flag when the save it guards ends, also on a panic.
+struct ClearOnDrop(&'static AtomicBool);
+
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// A save past the deadline goes on in the background and is dropped by
+/// `record_blocking` if the session has changed by the time it answers.
+async fn record_within_deadline(state: &AppState, busy: Option<&'static AtomicBool>) {
     let state = state.clone();
-    let _ = tokio::task::spawn_blocking(move || record_blocking(&state)).await;
+    let task = tokio::task::spawn_blocking(move || {
+        let _clear = busy.map(ClearOnDrop);
+        record_blocking(&state);
+    });
+    if tokio::time::timeout(RECORD_DEADLINE, task).await.is_err() {
+        log::warn!("The player did not say where it is in time; going on without it");
+    }
 }
 
 /// Before MPV is replaced or stopped: save the session's last position and
@@ -84,13 +110,19 @@ pub fn begin_session(state: &AppState, channel_id: i64, episodes: Vec<String>) {
     }
 }
 
-/// Records the session every few seconds, for as long as the app runs.
+/// Records the session every few seconds, for as long as the app runs. A
+/// tick is skipped while the last one's save still waits on the player, so a
+/// player that stops answering never piles up waiting threads.
 pub async fn run_recorder(state: AppState) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
     let mut tick = tokio::time::interval(RECORD_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        record_now(&state).await;
+        if BUSY.swap(true, Ordering::AcqRel) {
+            continue;
+        }
+        record_within_deadline(&state, Some(&BUSY)).await;
     }
 }
 

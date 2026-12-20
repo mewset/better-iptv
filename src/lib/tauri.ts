@@ -213,6 +213,8 @@ export interface WatchProgress {
   watched: boolean;
   /** Seconds since the epoch. */
   updated_at: number;
+  /** When playback last touched it; null for a title only marked by hand. */
+  played_at: number | null;
 }
 
 /** Every title with progress in a profile, most recently watched first. */

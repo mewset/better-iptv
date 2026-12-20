@@ -9,7 +9,11 @@ export function progressKey(channelId: number, episodeId = ''): string {
   return `${channelId}:${episodeId}`;
 }
 
-/** Progress per key, and each channel's latest entry (a series' last episode watched). */
+/**
+ * Progress per key, and each channel's entry played last (a series' last
+ * episode played). A title only marked by hand was never played: it counts
+ * as watched but never decides where a series carries on.
+ */
 export interface ProgressIndex {
   byKey: Map<string, WatchProgress>;
   latestByChannel: Map<number, WatchProgress>;
@@ -21,8 +25,9 @@ export function indexProgress(entries: WatchProgress[]): ProgressIndex {
   const latestByChannel = new Map<number, WatchProgress>();
   for (const e of entries) {
     byKey.set(progressKey(e.channel_id, e.episode_id), e);
+    if (e.played_at === null) continue;
     const seen = latestByChannel.get(e.channel_id);
-    if (!seen || e.updated_at > seen.updated_at) latestByChannel.set(e.channel_id, e);
+    if (!seen || e.played_at > (seen.played_at ?? 0)) latestByChannel.set(e.channel_id, e);
   }
   return { byKey, latestByChannel };
 }
@@ -76,9 +81,10 @@ export interface NextUp {
 }
 
 /**
- * The episode to carry on with: the last one watched if it was left part-way,
- * otherwise the one after it. Nothing watched yet, or the last one finished
- * the series: the first episode.
+ * The episode to carry on with: the last one played if it was left part-way,
+ * otherwise the first unwatched one after it. Nothing played yet, or nothing
+ * unwatched after it: the first unwatched episode, else the first episode.
+ * Marks made by hand only count as watched; they never move the start.
  */
 export function nextUp(
   series: SeriesInfo,
@@ -87,6 +93,8 @@ export function nextUp(
 ): NextUp | null {
   const order = episodesInOrder(series);
   if (order.length === 0) return null;
+  const watched = (i: number) =>
+    progress.byKey.get(progressKey(channelId, order[i].episode.id))?.watched === true;
   const latest = progress.latestByChannel.get(channelId);
   const at = latest ? order.findIndex((e) => e.episode.id === latest.episode_id) : -1;
   if (latest && at !== -1) {
@@ -95,14 +103,19 @@ export function nextUp(
     // The first episode after it not yet watched (a season marked at once
     // leaves several watched in a row)
     if (latest.watched) {
-      const next = order.findIndex(
-        (e, i) => i > at && !progress.byKey.get(progressKey(channelId, e.episode.id))?.watched
-      );
+      const next = order.findIndex((_, i) => i > at && !watched(i));
       if (next !== -1) return { ...order[next], kind: 'next' };
     }
   }
-  // Specials come last in the order; start on the first real episode
-  return { ...(order.find((e) => e.season !== '0') ?? order[0]), kind: 'start' };
+  // Specials come last in the order; start on the first real episode not
+  // yet watched (a season marked by hand), else the first real episode
+  const first = Math.max(
+    0,
+    order.findIndex((e) => e.season !== '0')
+  );
+  const unwatched = order.findIndex((e, i) => e.season !== '0' && !watched(i));
+  if (unwatched !== -1 && unwatched !== first) return { ...order[unwatched], kind: 'next' };
+  return { ...order[first], kind: 'start' };
 }
 
 /** The last episode of a series in viewing order (specials aside), or none. */

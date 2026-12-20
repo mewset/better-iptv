@@ -265,6 +265,7 @@ describe('useChannelPlayback sends ids and episodes, never stream URLs', () => {
         duration_secs: 6000,
         watched: false,
         updated_at: 1,
+        played_at: 1,
       },
     ];
     const { result } = renderHook(() => useChannelPlayback());

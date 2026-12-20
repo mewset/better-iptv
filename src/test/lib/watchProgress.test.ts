@@ -18,7 +18,21 @@ function p(
   updated_at: number,
   watched = false
 ): WatchProgress {
-  return { channel_id, episode_id, position_secs, duration_secs: 2400, watched, updated_at };
+  // Played: playback wrote it
+  return {
+    channel_id,
+    episode_id,
+    position_secs,
+    duration_secs: 2400,
+    watched,
+    updated_at,
+    played_at: updated_at,
+  };
+}
+
+/** Marked watched by hand: never played. */
+function marked(channel_id: number, episode_id: string, updated_at: number): WatchProgress {
+  return { ...p(channel_id, episode_id, 0, updated_at, true), played_at: null };
 }
 
 function ep(id: string, num: number): Episode {
@@ -86,8 +100,18 @@ describe('watch progress helpers', () => {
   });
 
   it('skips episodes already watched when a season was marked at once', () => {
-    // Season 1 marked together: episode 1 happens to be the latest row
-    const marked = indexProgress([p(5, '11', 0, 4, true), p(5, '12', 0, 4, true)]);
-    expect(nextUp(show, 5, marked)).toMatchObject({ episode: { id: '21' }, kind: 'next' });
+    // Season 1 marked by hand, nothing played: the first unwatched episode
+    const index = indexProgress([marked(5, '11', 4), marked(5, '12', 4)]);
+    expect(nextUp(show, 5, index)).toMatchObject({ episode: { id: '21' }, kind: 'next' });
+  });
+
+  it('carries on from the episode played last, whatever was marked by hand since', () => {
+    // Season 2 episode 1 left part-way, then season 1's first episode ticked
+    const index = indexProgress([marked(5, '11', 9), p(5, '21', 300, 5)]);
+    expect(nextUp(show, 5, index)).toMatchObject({
+      episode: { id: '21' },
+      resumeSecs: 300,
+      kind: 'resume',
+    });
   });
 });

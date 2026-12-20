@@ -5,8 +5,12 @@
 //!
 //! A row is keyed by the channel (the film, or the series) and the episode's
 //! id as the frontend knows it ('' for a film): the provider's episode id
-//! for Xtream, the `series_episodes` row id for M3U. Channel ids survive a
-//! playlist refresh (`merge_channels`), and the rows go with their channel.
+//! for Xtream, the `series_episodes` row id for M3U. Channel ids and M3U
+//! episode ids survive a playlist refresh (`merge_channels`,
+//! `replace_series_episodes`), and the rows go with their channel.
+//!
+//! `played_at` is written by playback only. A mark made by hand changes
+//! whether a title is watched, never which episode was played last.
 
 use super::ipc::Snapshot;
 use rusqlite::{params, Connection};
@@ -96,26 +100,39 @@ pub fn apply(conn: &Connection, writes: &[Write], now: i64) -> rusqlite::Result<
                 let watched = *position >= duration * WATCHED_FRACTION;
                 conn.execute(
                     "INSERT INTO watch_progress
-                        (channel_id, episode_id, position_secs, duration_secs, watched, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                        (channel_id, episode_id, position_secs, duration_secs, watched,
+                         updated_at, played_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
                      ON CONFLICT (channel_id, episode_id) DO UPDATE SET
                         position_secs = excluded.position_secs,
                         duration_secs = excluded.duration_secs,
                         watched = MAX(watched, excluded.watched),
-                        updated_at = excluded.updated_at",
+                        updated_at = excluded.updated_at,
+                        played_at = excluded.played_at",
                     params![channel_id, episode_id, position, duration, watched, now],
                 )?;
             }
             Write::Watched {
                 channel_id,
                 episode_id,
-            } => set_watched(conn, *channel_id, episode_id, true, now)?,
+            } => {
+                conn.execute(
+                    "INSERT INTO watch_progress
+                        (channel_id, episode_id, watched, updated_at, played_at)
+                     VALUES (?1, ?2, 1, ?3, ?3)
+                     ON CONFLICT (channel_id, episode_id) DO UPDATE SET
+                        watched = 1, updated_at = excluded.updated_at,
+                        played_at = excluded.played_at",
+                    params![channel_id, episode_id, now],
+                )?;
+            }
         }
     }
     Ok(())
 }
 
-/// Mark a title watched, or forget it altogether (unwatched: no progress either).
+/// Mark a title watched by hand, or forget it altogether (unwatched: no
+/// progress either). Leaves `played_at` alone.
 pub fn set_watched(
     conn: &Connection,
     channel_id: i64,
@@ -152,12 +169,16 @@ pub struct WatchProgress {
     pub watched: bool,
     /// Seconds since the epoch.
     pub updated_at: i64,
+    /// When playback last touched it, in seconds since the epoch; `None` for
+    /// a title only marked by hand.
+    pub played_at: Option<i64>,
 }
 
 /// Every title with progress in a profile, most recently watched first.
 pub fn list(conn: &Connection, playlist_id: i64) -> rusqlite::Result<Vec<WatchProgress>> {
     let mut stmt = conn.prepare(
-        "SELECT w.channel_id, w.episode_id, w.position_secs, w.duration_secs, w.watched, w.updated_at
+        "SELECT w.channel_id, w.episode_id, w.position_secs, w.duration_secs, w.watched,
+                w.updated_at, w.played_at
          FROM watch_progress w JOIN channels c ON c.id = w.channel_id
          WHERE c.playlist_id = ?1
          ORDER BY w.updated_at DESC, w.rowid DESC",
@@ -170,6 +191,7 @@ pub fn list(conn: &Connection, playlist_id: i64) -> rusqlite::Result<Vec<WatchPr
             duration_secs: row.get(3)?,
             watched: row.get(4)?,
             updated_at: row.get(5)?,
+            played_at: row.get(6)?,
         })
     })?;
     rows.collect()
@@ -306,6 +328,49 @@ mod tests {
         // Unwatched forgets the title
         set_watched(&conn, a, "", false, 600).unwrap();
         assert!(list(&conn, p1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_playback_sets_played_at() {
+        let conn = setup_test_db();
+        let p = create_test_playlist(&conn, "One");
+        let series = create_test_channel(&conn, p, "Series");
+        let played = |e: &str| {
+            list(&conn, p)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.episode_id == e)
+                .and_then(|r| r.played_at)
+        };
+
+        apply(
+            &conn,
+            &[Write::Progress {
+                channel_id: series,
+                episode_id: "s3e5".into(),
+                position: 600.0,
+                duration: 2400.0,
+            }],
+            100,
+        )
+        .unwrap();
+        // A hand-made mark, new or on a played row, leaves played_at as it was
+        set_watched(&conn, series, "s1e1", true, 200).unwrap();
+        set_watched(&conn, series, "s3e5", true, 300).unwrap();
+        assert_eq!(played("s1e1"), None);
+        assert_eq!(played("s3e5"), Some(100));
+
+        // Moving on in the player is playback
+        apply(
+            &conn,
+            &[Write::Watched {
+                channel_id: series,
+                episode_id: "s3e6".into(),
+            }],
+            400,
+        )
+        .unwrap();
+        assert_eq!(played("s3e6"), Some(400));
     }
 
     #[test]

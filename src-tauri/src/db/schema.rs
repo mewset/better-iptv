@@ -263,7 +263,8 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
     )?;
 
     // Where each film and episode was left (`playback::progress`). episode_id
-    // is '' for a film.
+    // is '' for a film. played_at is set by playback only, never by a manual
+    // mark, so a series' next episode follows what was last played.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS watch_progress (
             channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
@@ -272,6 +273,7 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             duration_secs REAL NOT NULL DEFAULT 0,
             watched INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL,
+            played_at INTEGER,
             PRIMARY KEY (channel_id, episode_id)
         )",
         [],

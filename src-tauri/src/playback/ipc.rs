@@ -1,7 +1,8 @@
 //! MPV's JSON IPC: where playback is. MPV is started with
 //! `--input-ipc-server=<socket_path()>`; `snapshot()` connects, asks for the
 //! position, the length and the playlist entry, and gives up quickly, so a
-//! busy or exited player never holds anything up.
+//! busy or exited player never holds anything up. (A Windows pipe read has
+//! no timeout; there the caller's deadline in `commands::progress` applies.)
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -128,7 +129,8 @@ mod platform {
 mod platform {
     use std::fs::{File, OpenOptions};
 
-    // A named pipe opens like a file; MPV answers get_property at once.
+    // A named pipe opens like a file. Its reads have no timeout, so a player
+    // that stops answering is bounded by the caller (`commands::progress`).
     pub type Conn = File;
 
     pub fn connect(path: &str) -> Option<Conn> {
