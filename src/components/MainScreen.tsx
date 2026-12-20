@@ -657,8 +657,16 @@ export default function MainScreen() {
   const playSeries = useCallback(
     async (channel: Channel) => {
       if (!currentPlaylist) return;
+      let info: SeriesInfo;
       try {
-        const info = await fetchSeriesInfo(channel.id, currentPlaylist);
+        info = await fetchSeriesInfo(channel.id, currentPlaylist);
+      } catch (err) {
+        logger.error('Failed to load series to play:', err);
+        openDetail(channel);
+        return;
+      }
+      // A failed start reports itself; the page stays closed
+      try {
         const progress = useProgressStore.getState();
         progress.setFinale(channel.id, finaleOf(info));
         const up = nextUp(info, channel.id, progress.index);
@@ -694,22 +702,25 @@ export default function MainScreen() {
         }
       } catch (err) {
         logger.error('Failed to play series:', err);
-        openDetail(channel);
       }
     },
     [currentPlaylist, openDetail, playEpisodeAction, playLocalEpisodesAction]
   );
 
+  // A series' Play button plays it (`playSeries`); opening a series any
+  // other way (a click on its card, Enter on its row) opens its page.
   const startChannel = useCallback(
-    async (channel: Channel) => {
+    async (channel: Channel, playSeriesNow: boolean) => {
       const result = await playChannelAction(channel);
-      if (result?.type === 'series') await playSeries(result.channel);
+      if (result?.type !== 'series') return;
+      if (playSeriesNow) await playSeries(result.channel);
+      else openDetail(result.channel);
     },
-    [playChannelAction, playSeries]
+    [playChannelAction, playSeries, openDetail]
   );
 
-  const handlePlayChannel = useCallback(
-    async (channel: Channel) => {
+  const guardedStart = useCallback(
+    async (channel: Channel, playSeriesNow: boolean) => {
       // Read parental state at call time (not render time) for callback stability
       const {
         parentalEnabled: enabled,
@@ -729,14 +740,26 @@ export default function MainScreen() {
 
       if (isBlocked) {
         setPendingChannel(channel);
-        setPendingOpen(false);
+        // After the PIN, a series opened any way but Play opens its page
+        setPendingOpen(!playSeriesNow && channel.content_type === 'series');
         setShowPinModal(true);
         return;
       }
 
-      await startChannel(channel);
+      await startChannel(channel, playSeriesNow);
     },
     [startChannel]
+  );
+
+  /** A Play button: plays a series' next episode. */
+  const handlePlayChannel = useCallback(
+    (channel: Channel) => guardedStart(channel, true),
+    [guardedStart]
+  );
+  /** A click on a card, or Enter on a row: plays a channel, opens a series. */
+  const handleActivateChannel = useCallback(
+    (channel: Channel) => guardedStart(channel, false),
+    [guardedStart]
   );
 
   const handlePlayEpisode = useCallback(
@@ -813,7 +836,7 @@ export default function MainScreen() {
         setPendingChannel(null);
         return;
       }
-      startChannel(pendingChannel)
+      startChannel(pendingChannel, true)
         .then(() => {
           setPendingChannel(null);
         })
@@ -824,7 +847,8 @@ export default function MainScreen() {
   }, [pendingChannel, pendingOpen, openDetail, startChannel]);
 
   // Keyboard navigation in the grid. Enter does what a click on the card
-  // does: a poster opens its title, a live-shaped card plays.
+  // does: a poster opens its title, a live-shaped card plays (or opens a
+  // series' page).
   const firstVisibleCard = useCallback(
     () => Math.max((firstVisibleRow ?? 0) - (showHero ? 1 : 0), 0) * columns,
     [firstVisibleRow, showHero, columns]
@@ -842,7 +866,7 @@ export default function MainScreen() {
     pageRows: Math.max(windowRows - 1, 1),
     listKey,
     firstVisibleIndex: firstVisibleCard,
-    onActivate: kind === 'poster' ? handleOpenTitle : handlePlayChannel,
+    onActivate: kind === 'poster' ? handleOpenTitle : handleActivateChannel,
     scrollToIndex: scrollToCard,
   });
 
@@ -1348,7 +1372,7 @@ export default function MainScreen() {
                                   <ChannelCard
                                     channel={channel}
                                     isPlaying={currentChannel?.id === channel.id && isPlaying}
-                                    onPlay={handlePlayChannel}
+                                    onPlay={handleActivateChannel}
                                     onToggleFavorite={toggleChannelFavorite}
                                     {...cardEpg(nowNextFor(nowNext, channel), now)}
                                     guideAnswered={guideAnswered(guideFetched, channel)}
