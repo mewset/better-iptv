@@ -28,6 +28,10 @@ This file is a developer-changelog, aimed towards development changes.
   - Thanks to @RyanBeckett (#112)
 - **mpv's controls name a channel or film** - a single stream played under its file name ("916783.m3u8") in mpv's OSC. `play_stream` now passes `--force-media-title` with the channel's or film's name, in the per-file group (`--{ ... --}`) a queue's episodes already use (`stream_args`)
   - Thanks to @RyanBeckett (#111)
+- **4K badge on posters** - a poster wears an amber 4K badge, beside a series' tag, when the title's name or category has 4K, UHD or 2160p as a word of its own (`lib/fourK.ts`; "24K Magic" is not 4K). Not on a blocked card. The 4K filter switch and the genre tabs from the same PR are not taken
+  - Thanks to @RyanBeckett (#97)
+- **TV guide: days past the guide's data are greyed out** - `get_epg_status` reports `guide_until`, the latest programme end among the profile's enabled sources (`MAX(epg_channel.last_stop)`). A day chip whose 18:00 window starts after it is disabled, titled "No guide data for this day yet"; Today and the day shown always stay pressable. The category sidebar from the same PR is not taken
+  - Thanks to @RyanBeckett (#118)
 
 ### Fixed
 
