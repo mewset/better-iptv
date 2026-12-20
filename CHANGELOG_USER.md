@@ -17,6 +17,7 @@ A simple overview of new features and improvements.
 - The player's own controls show the channel or movie name instead of a file name
 - Movies and series marked 4K by the provider get a 4K badge on their poster
 - Days in the TV guide without any program data are greyed out
+- Better IPTV uses less memory while it is left open
 
 ### Fixes
 
@@ -24,7 +25,7 @@ A simple overview of new features and improvements.
 
 ### Thanks
 
-- **@RyanBeckett** for watch progress, Play on series, the new now-playing bar, the 4K badge and greyed-out guide days (#97, #107, #110, #111, #112, #118)
+- **@RyanBeckett** for watch progress, Play on series, the new now-playing bar, the 4K badge, greyed-out guide days and lower memory use (#97, #107, #110, #111, #112, #118, #121)
 
 ## Version 3.5.1 (December 18, 2026)
 

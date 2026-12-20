@@ -32,6 +32,8 @@ This file is a developer-changelog, aimed towards development changes.
   - Thanks to @RyanBeckett (#97)
 - **TV guide: days past the guide's data are greyed out** - `get_epg_status` reports `guide_until`, the latest programme end among the profile's enabled sources (`MAX(epg_channel.last_stop)`). A day chip whose 18:00 window starts after it is disabled, titled "No guide data for this day yet"; Today and the day shown always stay pressable. The category sidebar from the same PR is not taken
   - Thanks to @RyanBeckett (#118)
+- **Database: smaller page caches, idle connections closed** - each pooled connection kept `cache_size = 10000` pages (about 40 MB at 4 KiB) for as long as the app ran. The cache is now `-8192` (8 MiB, independent of page size); the pool opens connections on demand (`min_idle(0)`) and closes one after 90 s unused, and on glibc `malloc_trim(0)` runs when one closes (`database_pool`, `on_release`). The EPG tests build the pool the app does. Measured in the app on a real profile (offline, A/B twice): main-process PSS after 125 s idle 205/226 -> 153/154 MiB, the same right after start and after loading the guide; the guide window took the same time (first 100-133 ms, warm 8-9 ms, first after idle 11-12 ms)
+  - Thanks to @RyanBeckett (#121)
 
 ### Fixed
 
