@@ -32,6 +32,9 @@ pub struct Session {
     pub episodes: Vec<String>,
     /// The playlist entry seen last, to notice MPV moving to the next episode.
     pub last_playlist_pos: usize,
+    /// Whether MPV was seen playing that entry (it knew its length). An
+    /// entry it could not open is moved on from without ever playing.
+    pub last_entry_played: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,15 +51,19 @@ pub enum Write {
     },
 }
 
-/// The writes one snapshot calls for. An episode MPV moved on to the next
-/// from (it ended, or Next) is watched; a jump of more than one episode (the
-/// episode list, or the player settling on the entry it starts at in a
-/// queue of the whole series) marks nothing. The current file's position is
+/// The writes one snapshot calls for. An episode MPV was seen playing and
+/// then moved on to the next from (it ended, or Next) is watched; one it
+/// never played (it could not open it) is not. A jump of more than one
+/// episode (the episode list, or the player settling on the entry it starts
+/// at in a queue of the whole series) marks nothing. The current file's position is
 /// kept once it is past the first half minute. Nothing without a length (a
 /// live stream, or a file still opening).
 pub fn step(session: &mut Session, snap: Snapshot) -> Vec<Write> {
     let mut writes = Vec::new();
-    if !session.episodes.is_empty() && snap.playlist_pos == session.last_playlist_pos + 1 {
+    if !session.episodes.is_empty()
+        && session.last_entry_played
+        && snap.playlist_pos == session.last_playlist_pos + 1
+    {
         if let Some(id) = session.episodes.get(session.last_playlist_pos) {
             writes.push(Write::Watched {
                 channel_id: session.channel_id,
@@ -64,7 +71,11 @@ pub fn step(session: &mut Session, snap: Snapshot) -> Vec<Write> {
             });
         }
     }
+    if snap.playlist_pos != session.last_playlist_pos {
+        session.last_entry_played = false;
+    }
     session.last_playlist_pos = snap.playlist_pos;
+    session.last_entry_played |= snap.duration.is_some();
 
     let episode_id = if session.episodes.is_empty() {
         String::new()
@@ -216,6 +227,7 @@ mod tests {
             channel_id,
             episodes: vec![],
             last_playlist_pos: 0,
+            last_entry_played: false,
         }
     }
 
@@ -270,6 +282,20 @@ mod tests {
         // Out of the queue's range: nothing to attribute the position to,
         // and a jump marks nothing
         assert_eq!(step(&mut s, snap(40.0, Some(2400.0), 9)), vec![]);
+    }
+
+    #[test]
+    fn an_episode_the_player_could_not_open_is_not_marked_watched() {
+        let mut s = episodes(3, &["e1", "e2", "e3"]);
+        step(&mut s, snap(2390.0, Some(2400.0), 0));
+        // e2 fails to open: seen without a length, then the player moves on
+        let writes = step(&mut s, snap(0.0, None, 1));
+        assert!(writes.contains(&Write::Watched {
+            channel_id: 3,
+            episode_id: "e1".into()
+        }));
+        let writes = step(&mut s, snap(40.0, Some(2400.0), 2));
+        assert!(writes.iter().all(|w| !matches!(w, Write::Watched { .. })));
     }
 
     #[test]

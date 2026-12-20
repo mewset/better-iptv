@@ -39,6 +39,7 @@ fn record_blocking(state: &AppState) {
         match guard.as_mut() {
             Some(current) if current.id == session.id => {
                 current.last_playlist_pos = session.last_playlist_pos;
+                current.last_entry_played = session.last_entry_played;
             }
             _ => return,
         }
@@ -106,6 +107,7 @@ pub fn begin_session(state: &AppState, channel_id: i64, episodes: Vec<String>) {
             channel_id,
             episodes,
             last_playlist_pos: 0,
+            last_entry_played: false,
         });
     }
 }
