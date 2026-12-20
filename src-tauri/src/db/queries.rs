@@ -355,6 +355,17 @@ pub fn get_stale_playlists(conn: &Connection, days: i64) -> Result<Vec<Playlist>
     Ok(playlists)
 }
 
+/// The `content_type`s a playlist's channels have, each once
+pub fn get_playlist_content_types(conn: &Connection, playlist_id: i64) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT content_type FROM channels WHERE playlist_id = ?1 ORDER BY content_type",
+    )?;
+    let types = stmt
+        .query_map(params![playlist_id], |row| row.get(0))?
+        .collect::<Result<Vec<String>>>()?;
+    Ok(types)
+}
+
 // ========== Category Queries ==========
 
 /// Get all unique category/group names for a playlist, optionally filtered by content type
@@ -547,6 +558,30 @@ mod tests {
     use crate::db::test_helpers::{create_test_channel, create_test_playlist, setup_test_db};
 
     // ========== Playlist Tests ==========
+
+    #[test]
+    fn content_types_lists_each_kind_a_playlist_has_once() {
+        let conn = setup_test_db();
+        let pid = create_test_playlist(&conn, "P");
+        let other = create_test_playlist(&conn, "Other");
+        create_test_channel(&conn, pid, "One");
+        create_test_channel(&conn, pid, "Two");
+        let film = create_test_channel(&conn, other, "Film");
+        conn.execute(
+            "UPDATE channels SET content_type = 'vod' WHERE id = ?1",
+            [film],
+        )
+        .unwrap();
+
+        assert_eq!(
+            get_playlist_content_types(&conn, pid).unwrap(),
+            vec!["live"]
+        );
+        assert_eq!(
+            get_playlist_content_types(&conn, other).unwrap(),
+            vec!["vod"]
+        );
+    }
 
     #[test]
     fn test_get_playlists_returns_all() {

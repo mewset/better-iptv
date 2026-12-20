@@ -34,13 +34,18 @@ export type Theme = 'light' | 'dark' | 'system';
 export type ParentalVisibility = 'hide' | 'lock' | 'blur';
 
 // MPV playback settings
-export type VideoOutput = 'gpu-next' | 'gpu' | 'x11';
+export type VideoOutput = 'auto' | 'gpu-next' | 'gpu' | 'x11';
 export type DeinterlaceMode = 'no' | 'yes' | 'auto';
 
 export const VIDEO_OUTPUT_OPTIONS = [
   {
+    value: 'auto' as const,
+    label: 'Auto (recommended)',
+    description: 'mpv picks the best output that works, and follows your mpv.conf',
+  },
+  {
     value: 'gpu-next' as const,
-    label: 'GPU Next (recommended)',
+    label: 'GPU Next',
     description: 'Modern GPU rendering, best quality',
   },
   {

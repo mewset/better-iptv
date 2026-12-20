@@ -11,7 +11,7 @@ For a security problem, do not open an issue. Report it privately, see
 - Steps to reproduce
 - OS and app version
 - Screenshots if applicable
-- Log file (see [Troubleshooting](README.md#%EF%B8%8F-troubleshooting))
+- Log file (see [Where your files are](README.md#where-your-files-are))
 
 ## Suggest Features
 

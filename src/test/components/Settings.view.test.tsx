@@ -641,6 +641,8 @@ describe('Settings as a view', () => {
     ]) {
       expect(screen.getByLabelText(name).tagName).toBe('SELECT');
     }
+    // With nothing saved, mpv picks the video output itself (#122)
+    expect(screen.getByLabelText('Video output')).toHaveValue('auto');
     expect(screen.getByRole('slider', { name: 'Start volume: 100%' })).toBeInTheDocument();
     // The row is the label: a click on the text toggles the box.
     fireEvent.click(screen.getByText('Hardware acceleration'));

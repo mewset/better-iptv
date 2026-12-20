@@ -3,20 +3,21 @@
 All notable changes to Better IPTV will be documented in this file.
 This file is a developer-changelog, aimed towards development changes.
 
-## Unreleased
-
-### Added
-
-- **Watch progress: resume, watched marks and next up** - The app did not know what had been watched (`watch_history` exists but nothing writes it). Now:
-  - MPV is started with `--input-ipc-server` (a socket per app process; a named pipe on Windows). While a film or episodes play, a background task asks it every 5 s for `time-pos`, `duration` and `playlist-pos` (`playback::ipc`) and saves the position per film and episode in `watch_progress` (keyed by channel and episode id, '' for a film; rows go with their channel). Before MPV is replaced or stopped from the app the position is saved once more. Less than 30 s in is not kept; past 90 % counts as watched, and so does an episode MPV moves on from
-  - Resume: `play_channel`, `play_episode_with_season` (which also takes the series' channel id) and `play_series_episodes` take `start_secs`, passed to MPV as a per-file option (`--{ --start=N url --}`) so the rest of a queue still starts at the beginning. A film picks up where it was left; the detail page says "Resume from 42:10", with "Start over" and the time left
-  - Watched marks: a toggle on a film's page and on each episode row, "Mark season watched", progress bars on posters and episode thumbnails, a mark on watched films (`get_watch_progress`, `set_watched`)
-  - A series' Play carries on: the episode left part-way ("Resume S2 E4 · 12:30"), else the first unwatched one after the last watched ("Play S2 E5"), else the first; the page opens on that season (`lib/watchProgress.ts`)
+## [Unreleased]
 
 ### Fixed
 
-- **Watch progress: only moving on to the next episode marks one watched** - The recorder marked every episode between the last playlist entry and the current one watched, so a jump (from the player's episode list, or MPV first reporting the top of a playlist that starts further in) could mark episodes nobody watched. Now only an advance of exactly one entry (the episode ended, or Next) marks the one left (`progress::step`)
+- **Xtream refresh: a section the provider answers empty is no longer deleted** - `refresh_playlist` only refused a refresh with no channels at all, so a provider answering `[]` for one stream list (live, VOD or series) while the others came back made `merge_channels` delete every stored row of that kind, favourites included, and report success. The refresh now passes `ExpectedSections` (the `content_type`s the profile has, `get_playlist_content_types`) to `fetch_xtream_channels_with_progress`; `fetch_section` asks for an expected list once more when it comes back empty and fails the fetch if it is empty again, before anything is written. The viewer sees "The provider sent no live channels, though this profile has some. Nothing was changed. Try refreshing again later." Imports expect nothing; M3U keeps the whole-list check
+
+## [3.5.1] - 2026-12-18
+
+### Fixed
+
 - **Series: a long-running series shows all its seasons** - the season tabs in `DetailView` were one row that scrolled sideways with its scrollbar hidden, so nothing showed that there were more: 12 of 34 seasons were visible in a 1280 px window. The tabs now wrap onto more rows
+- **macOS: a Homebrew mpv is found when the app is opened from Finder** - an app started from Finder gets a PATH without `/opt/homebrew/bin`, so `Command::new("mpv")` failed with "Is mpv installed?" while the same build worked from Terminal. `get_mpv_path` now looks on PATH, then in `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin` (`find_mpv_macos`). The GPU context error in the same report is fixed by the Auto video output below
+  - Thanks to @dageekkid (#122)
+- **Auto video output, the new default** - `apply_args` always passed `--vo=gpu-next` (or the saved choice), which overrode the viewer's `mpv.conf` and left mpv no fallback. On macOS `gpu-next` and `gpu` need Vulkan (MoltenVK); an mpv built without it (MacPorts, `-Dvulkan=disabled`) shows video only through `vo=libmpv` (cocoa-cb), so playback failed with "Failed initializing any suitable GPU context". The new `auto` value, and an unset setting, pass no `--vo`, so `mpv.conf` applies and mpv probes its own list. `--profile=high-quality` now applies to every output except `x11`. Settings saved with `gpu-next` keep it
+  - Thanks to @dageekkid (#122)
 
 ## [3.5.0] - 2026-12-06
 
