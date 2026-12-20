@@ -368,15 +368,19 @@ impl MpvPlayer {
         // Build MPV command
         let mut cmd = mpv_command();
         Self::apply_args(&mut cmd, options);
-        cmd.args(Self::queue_args(
-            &[url.to_string()],
-            &[],
-            options.start_secs,
-        ));
+        cmd.args(Self::stream_args(url, options));
 
         // Log and spawn
         Self::log_command(&cmd, None);
         self.launch(&mut cmd, multiple_windows)
+    }
+
+    /// One stream, under its channel's or film's name: MPV's own controls
+    /// show the media title, which is otherwise the stream's file name
+    /// ("916783.m3u8").
+    fn stream_args(url: &str, options: &MpvPlaybackOptions) -> Vec<String> {
+        let titles: Vec<String> = options.title.map(str::to_string).into_iter().collect();
+        Self::queue_args(&[url.to_string()], &titles, options.start_secs)
     }
 
     /// The files to play, each in a per-file option group (`--{ ... --}`)
@@ -1062,6 +1066,27 @@ mod tests {
                 "http://a/2.mp4",
                 "http://a/3.mp4",
             ]
+        );
+    }
+
+    #[test]
+    fn a_stream_plays_under_its_name() {
+        let options = MpvPlaybackOptions {
+            title: Some("SVT1"),
+            ..bare_options()
+        };
+        assert_eq!(
+            MpvPlayer::stream_args("http://a/916783.m3u8", &options),
+            [
+                "--{",
+                "--force-media-title=SVT1",
+                "http://a/916783.m3u8",
+                "--}"
+            ]
+        );
+        assert_eq!(
+            MpvPlayer::stream_args("http://a/916783.m3u8", &bare_options()),
+            ["http://a/916783.m3u8"]
         );
     }
 
