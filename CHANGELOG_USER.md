@@ -10,6 +10,7 @@ A simple overview of new features and improvements.
 
 - Added watch progress: movies and episodes resume where you left off, and watched ones get a mark. You can also mark them yourself, a whole season at once
 - Play on a series now starts the next episode, or resumes the one you left part-way. Click the poster or More info to open the series page
+- Added new player controls in the style of the app. If you prefer mpv's own, you can switch back in Settings → Playback
 
 ### Improvements
 
@@ -29,7 +30,7 @@ A simple overview of new features and improvements.
 
 ### Thanks
 
-- **@RyanBeckett** for watch progress, Play on series, the new now-playing bar, the new Home, the 4K badge, greyed-out guide days and lower memory use (#97, #104, #107, #110, #111, #112, #118, #121)
+- **@RyanBeckett** for watch progress, Play on series, the new player controls, the new now-playing bar, the new Home, the 4K badge, greyed-out guide days and lower memory use (#97, #104, #107, #110, #111, #112, #118, #121)
 - **@dageekkid** for reporting live channels with sound but no picture on macOS (#122)
 
 ## Version 3.5.1 (December 18, 2026)

@@ -15,6 +15,14 @@ This file is a developer-changelog, aimed towards development changes.
   - A series carries on from the episode played last: the one left part-way ("Resume S2 E4 · 12:30"), else the first unwatched one after it ("Play S2 E5"), else the first unwatched, else the first; the page opens on that season (`lib/watchProgress.ts`). "Played last" is `watch_progress.played_at`, written by playback only, so a mark made by hand never moves where a series carries on
   - M3U episodes are keyed by their `series_episodes` id; `replace_series_episodes` now keeps the ids of the episodes still listed (by series, season and episode), so progress survives a playlist refresh
   - Thanks to @RyanBeckett (#107)
+- **Player controls in the app's style** - Settings → Playback → "Better IPTV player controls" (`mpv_app_controls`, on unless `false`) replaces mpv's OSC with an ASS overlay drawn by `playback/controls.lua`: Close, timeline, play/pause, next episode, volume, title (a LIVE badge and no timeline for live TV), an episode list, subtitle track and size, audio track, speed, picture fit, and quality when the stream has several renditions; the series and episode at the left while paused; a "Next Episode" offer for 10 s at the credits (a chapter named for them, else the last 5 % and at least 2.5 minutes)
+  - `playback/controls.rs` writes the script to the app data folder and adds `--script` and `--script-opts-append` (live, series name, the queued titles as JSON). No stream address is passed or written. A script that cannot be written, or that mpv cannot load, leaves mpv's own controls: the script turns `osc` off itself once it has run
+  - No mpv version check: only options and properties mpv 0.34 has are needed. Clicked through in headless mpv 0.34.1, 0.35.1, 0.37.0 and 0.42.0
+  - Does nothing when mpv's OSC is off already (`osc=no` in `mpv.conf`): that viewer has controls of their own, such as uosc
+  - The viewer's own scripts still load, and the arrow keys (10 s jumps, volume) are weak bindings, so `input.conf` wins
+  - Fixed against the PR: controls that stayed up when the mouse left the window, a double click toggling fullscreen twice on mpv 0.34-0.37, the Next Episode button moving as the mouse reached it, and an episode picked while paused staying paused
+  - Not taken from #111: timeline previews with their on-disk cache, the playlist file with stream addresses, `--load-scripts=no`, plots, season tabs and watched marks in the episode list, and the programme on live TV
+  - Thanks to @RyanBeckett (#111)
 
 ### Changed
 
