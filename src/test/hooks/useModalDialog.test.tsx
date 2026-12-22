@@ -158,13 +158,13 @@ describe('useModalDialog, through the dialogs that use it', () => {
     );
     const onClose = vi.fn();
     render(<RefreshModal isOpen onClose={onClose} playlistId={1} playlistName="Home" />);
-    const dialog = screen.getByRole('dialog', { name: 'Refreshing playlist' });
+    const dialog = screen.getByRole('dialog', { name: 'Refreshing Home' });
 
     expect(fireEvent.keyDown(dialog, { key: 'Escape' })).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
 
-    finish({ added: 1, updated: 0, removed: 0 } as MergeResult);
-    await screen.findByText('Refresh complete');
+    finish({ added: 1, updated: 0, removed: 0, total: 1 } as MergeResult);
+    await screen.findByText('Home is up to date');
     fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });

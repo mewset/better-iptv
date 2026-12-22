@@ -1,10 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { searchTmdb, setTmdbMatch, type TmdbCandidate, type TmdbDetails } from '../../lib/tauri';
 import type { Channel } from '../../types';
 import { logger } from '../../lib/logger';
 import { errorText } from '../../lib/errorText';
 import { useModalDialog } from '../../hooks/useModalDialog';
+import ModalFrame from './ModalFrame';
+import {
+  neutralButton,
+  primaryButton,
+  quietButton,
+  rowActionButton,
+  textField,
+} from './dialogStyles';
+import { cn } from '../../lib/utils';
 
 interface TmdbMatchModalProps {
   isOpen: boolean;
@@ -64,7 +73,7 @@ export default function TmdbMatchModal({
 
   // Escape is Cancel, Tab stays inside, and closing hands the focus back to
   // "Wrong title?" (it used to land on the page, where Enter did nothing)
-  const { dialogProps, titleId } = useModalDialog({
+  const dialog = useModalDialog({
     isOpen: isOpen && channel !== null,
     onCancel: onClose,
     busy: saving,
@@ -87,115 +96,92 @@ export default function TmdbMatchModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-bg/70 backdrop-blur-sm">
-      <div
-        {...dialogProps}
-        className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-lg bg-surface p-6 shadow-xl outline-none"
+    <ModalFrame
+      dialog={dialog}
+      title="Find the right title"
+      onClose={onClose}
+      className="max-h-[80vh] max-w-2xl"
+    >
+      <form
+        className="mt-4 flex shrink-0 gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          runSearch(query);
+        }}
       >
-        <div className="mb-4 flex items-center justify-between">
-          <h3 id={titleId} className="text-xl font-bold text-text">
-            Find the right title
-          </h3>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="rounded-lg p-1 hover:bg-surface-hover"
-          >
-            <X className="h-5 w-5 text-text-muted" aria-hidden="true" />
-          </button>
-        </div>
+        <input
+          ref={inputRef}
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-label="Search TMDB"
+          className={textField}
+        />
+        <button type="submit" className={cn(primaryButton, 'h-11')}>
+          <Search className="h-4 w-4" aria-hidden="true" />
+          Search
+        </button>
+      </form>
 
-        <form
-          className="mb-4 flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            runSearch(query);
-          }}
-        >
-          <input
-            ref={inputRef}
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            aria-label="Search TMDB"
-            className="flex-1 rounded-lg border border-border-strong bg-bg px-4 py-2 text-text focus:border-transparent focus:ring-2 focus:ring-accent"
-          />
-          <button
-            type="submit"
-            className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 font-semibold text-on-accent hover:bg-accent-hover"
-          >
-            <Search className="h-4 w-4" aria-hidden="true" />
-            Search
-          </button>
-        </form>
-
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {error && <p className="mb-3 text-sm text-danger">{error}</p>}
-          {state === 'searching' && <p className="text-text-muted">Searching…</p>}
-          {state === 'done' && !error && results.length === 0 && (
-            <p className="text-text-muted">No titles found</p>
-          )}
-          <ul className="flex flex-col gap-2">
-            {results.map((c) => {
-              const name =
-                c.original_title && c.original_title !== c.title
-                  ? `${c.title} (${c.original_title})`
-                  : c.title;
-              return (
-                <li
-                  key={c.tmdb_id}
-                  className="flex items-center gap-3 rounded-lg border border-border p-2"
+      <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
+        {error && <p className="mb-3 text-sm text-danger">{error}</p>}
+        {state === 'searching' && <p className="text-text-muted">Searching…</p>}
+        {state === 'done' && !error && results.length === 0 && (
+          <p className="text-text-muted">No titles found</p>
+        )}
+        <ul className="divide-y divide-border">
+          {results.map((c) => {
+            const name =
+              c.original_title && c.original_title !== c.title
+                ? `${c.title} (${c.original_title})`
+                : c.title;
+            return (
+              <li key={c.tmdb_id} className="flex items-center gap-4 py-3 pr-1">
+                <div className="h-[72px] w-[48px] shrink-0 overflow-hidden rounded-md bg-surface-2">
+                  {c.poster_url && (
+                    <img
+                      src={c.poster_url}
+                      alt=""
+                      draggable={false}
+                      className="h-full w-full object-cover"
+                    />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-text">{name}</p>
+                  {c.year && <p className="text-xs text-text-muted">{c.year}</p>}
+                  {c.overview && (
+                    <p className="line-clamp-2 text-xs text-text-muted">{c.overview}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={saving}
+                  aria-label={`Use this: ${name}`}
+                  onClick={() => choose(c.tmdb_id)}
+                  className={rowActionButton}
                 >
-                  <div className="h-[72px] w-[48px] shrink-0 overflow-hidden rounded bg-surface-2">
-                    {c.poster_url && (
-                      <img
-                        src={c.poster_url}
-                        alt=""
-                        draggable={false}
-                        className="h-full w-full object-cover"
-                      />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold text-text">{name}</p>
-                    {c.year && <p className="text-xs text-text-muted">{c.year}</p>}
-                    {c.overview && (
-                      <p className="line-clamp-2 text-xs text-text-muted">{c.overview}</p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    aria-label={`Use this: ${name}`}
-                    onClick={() => choose(c.tmdb_id)}
-                    className="shrink-0 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-50"
-                  >
-                    Use this
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-
-        <div className="mt-4 flex justify-between border-t border-border pt-4">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => choose(null)}
-            className="rounded-lg px-4 py-2 text-text-muted hover:bg-surface-hover disabled:opacity-50"
-          >
-            Not on TMDB
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg bg-surface-2 px-4 py-2 text-text hover:bg-surface-hover"
-          >
-            Cancel
-          </button>
-        </div>
+                  Use this
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       </div>
-    </div>
+
+      <div className="mt-4 flex shrink-0 justify-between">
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => choose(null)}
+          className={cn(quietButton, '-ml-3')}
+        >
+          Not on TMDB
+        </button>
+        <button type="button" onClick={onClose} className={neutralButton}>
+          Cancel
+        </button>
+      </div>
+    </ModalFrame>
   );
 }

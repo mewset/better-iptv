@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Search, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Search } from 'lucide-react';
 import {
   GUIDE_SEARCH_MIN_CHARS,
   searchEpgChannels,
@@ -16,7 +16,11 @@ import {
   visibleGuideHits,
   type MatchLookup,
 } from '../../lib/epgMatchView';
+import ModalFrame from '../modals/ModalFrame';
+import { neutralButton, quietButton, rowActionButton, textField } from '../modals/dialogStyles';
+import { cn } from '../../lib/utils';
 import { errorText } from '../../lib/errorText';
+import { useModalDialog } from '../../hooks/useModalDialog';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useParentalHiding, useParentalLocked } from '../../hooks/useParentalHiding';
 import { usePlayerStore } from '../../stores/player-store';
@@ -38,10 +42,9 @@ interface GuideChannelPickerProps {
   onChanged: () => void;
 }
 
-const inputClass =
-  'w-full rounded-lg border border-border-strong bg-surface py-2 pl-10 pr-4 text-text focus:border-transparent focus:ring-2 focus:ring-accent';
+const inputClass = cn(textField, 'pl-11');
 const rowButton =
-  'flex w-full flex-col items-start rounded-lg border border-border px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
+  'flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-text/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent';
 
 /**
  * "Fix a channel": pick one of your live channels, then the guide channel
@@ -60,16 +63,7 @@ function Picker({ onClose, lookup, onChanged }: GuideChannelPickerProps) {
   const [channelQuery, setChannelQuery] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  const dialog = useModalDialog({ isOpen: true, onCancel: onClose });
 
   const done = (message: string) => {
     setChannel(null);
@@ -78,47 +72,32 @@ function Picker({ onClose, lookup, onChanged }: GuideChannelPickerProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-bg/70 backdrop-blur-sm">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Fix a channel's guide"
-        className="flex h-[80vh] w-full max-w-2xl flex-col rounded-lg bg-surface p-6 shadow-xl"
-      >
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <h3 className="truncate text-xl font-bold text-text">
-            {channel ? `Guide channel for ${channel.name}` : 'Fix a channel'}
-          </h3>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="shrink-0 rounded-lg p-1 hover:bg-surface-hover"
-          >
-            <X className="h-5 w-5 text-text-muted" aria-hidden="true" />
-          </button>
-        </div>
-        {channel ? (
-          <GuideStep
-            channel={channel}
-            lookup={lookup}
-            onBack={() => setChannel(null)}
-            onDone={done}
-          />
-        ) : (
-          <ChannelStep
-            query={channelQuery}
-            onQuery={(q) => {
-              setChannelQuery(q);
-              setNotice(null);
-            }}
-            lookup={lookup}
-            notice={notice}
-            onPick={setChannel}
-          />
-        )}
-      </div>
-    </div>
+    <ModalFrame
+      dialog={dialog}
+      title={channel ? `Guide channel for ${channel.name}` : 'Fix a channel'}
+      onClose={onClose}
+      className="h-[80vh] max-w-2xl"
+    >
+      {channel ? (
+        <GuideStep
+          channel={channel}
+          lookup={lookup}
+          onBack={() => setChannel(null)}
+          onDone={done}
+        />
+      ) : (
+        <ChannelStep
+          query={channelQuery}
+          onQuery={(q) => {
+            setChannelQuery(q);
+            setNotice(null);
+          }}
+          lookup={lookup}
+          notice={notice}
+          onPick={setChannel}
+        />
+      )}
+    </ModalFrame>
   );
 }
 
@@ -158,12 +137,12 @@ function ChannelStep({ query, onQuery, lookup, notice, onPick }: ChannelStepProp
   const countId = `${id}-count`;
   return (
     <>
-      <label htmlFor={inputId} className="mb-2 block text-sm font-medium text-text-muted">
+      <label htmlFor={inputId} className="mb-2 mt-4 block text-sm font-medium text-text-muted">
         Search your channels
       </label>
       <div className="relative">
         <Search
-          className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-faint"
+          className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-text-faint"
           aria-hidden="true"
         />
         <input
@@ -182,17 +161,22 @@ function ChannelStep({ query, onQuery, lookup, notice, onPick }: ChannelStepProp
       <p role="status" className="mt-2 min-h-5 text-xs text-text-muted">
         {notice}
       </p>
-      <div className="mt-2 min-h-0 flex-1 overflow-y-auto">
-        <ul aria-label="Your channels" className="flex flex-col gap-2">
+      <div className="-mx-2 min-h-0 flex-1 overflow-y-auto">
+        <ul aria-label="Your channels" className="divide-y divide-border">
           {hits.map((channel) => {
             const state = matchState(channel, lookup);
             return (
               <li key={channel.id}>
                 <button type="button" onClick={() => onPick(channel)} className={rowButton}>
-                  <span className="w-full truncate font-medium text-text">{channel.name}</span>
-                  <span className="w-full truncate text-xs text-text-muted">
-                    {channel.group_name ? `${channel.group_name} · ${state.text}` : state.text}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium text-text">
+                      {channel.name}
+                    </span>
+                    <span className="block truncate text-xs text-text-muted">
+                      {channel.group_name ? `${channel.group_name} · ${state.text}` : state.text}
+                    </span>
                   </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
                 </button>
               </li>
             );
@@ -297,13 +281,13 @@ function GuideStep({ channel, lookup, onBack, onDone }: GuideStepProps) {
   const errorId = `${id}-error`;
   return (
     <>
-      <p className="mb-4 text-sm text-text-muted">Now: {state.text}</p>
-      <label htmlFor={inputId} className="mb-2 block text-sm font-medium text-text-muted">
+      <p className="mt-0.5 text-sm text-text-muted">Now: {state.text}</p>
+      <label htmlFor={inputId} className="mb-2 mt-4 block text-sm font-medium text-text-muted">
         Search guide channels
       </label>
       <div className="relative">
         <Search
-          className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-faint"
+          className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-text-faint"
           aria-hidden="true"
         />
         <input
@@ -341,14 +325,11 @@ function GuideStep({ channel, lookup, onBack, onDone }: GuideStepProps) {
             No guide channel with programmes has that in its name or id.
           </p>
         )}
-        <ul aria-label="Guide channels" className="flex flex-col gap-2">
+        <ul aria-label="Guide channels" className="divide-y divide-border">
           {shown.map((hit) => (
-            <li
-              key={hit.key}
-              className="flex items-center gap-3 rounded-lg border border-border px-3 py-2"
-            >
+            <li key={hit.key} className="flex items-center gap-3 py-2.5 pr-1">
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium text-text">{hitTitle(hit)}</p>
+                <p className="truncate text-sm font-medium text-text">{hitTitle(hit)}</p>
                 <p className="truncate text-xs text-text-muted">{hitDetails(hit)}</p>
               </div>
               <button
@@ -356,7 +337,7 @@ function GuideStep({ channel, lookup, onBack, onDone }: GuideStepProps) {
                 disabled={saving}
                 aria-label={`Use ${hitTitle(hit)} (${hit.key})`}
                 onClick={() => save(hit.key, `${channel.name} now shows ${hitTitle(hit)}.`)}
-                className="shrink-0 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                className={rowActionButton}
               >
                 Use this
               </button>
@@ -364,12 +345,8 @@ function GuideStep({ channel, lookup, onBack, onDone }: GuideStepProps) {
           ))}
         </ul>
       </div>
-      <div className="mt-4 flex justify-between gap-3 border-t border-border pt-4">
-        <button
-          type="button"
-          onClick={onBack}
-          className="flex items-center gap-2 rounded-lg px-4 py-2 text-text-muted hover:bg-surface-hover"
-        >
+      <div className="mt-4 flex shrink-0 justify-between gap-3">
+        <button type="button" onClick={onBack} className={cn(quietButton, '-ml-3')}>
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Your channels
         </button>
@@ -378,7 +355,7 @@ function GuideStep({ channel, lookup, onBack, onDone }: GuideStepProps) {
             type="button"
             disabled={saving}
             onClick={() => save(null, `${channel.name} is matched automatically again.`)}
-            className="rounded-lg bg-surface-2 px-4 py-2 text-text hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50"
+            className={neutralButton}
           >
             Use automatic match
           </button>

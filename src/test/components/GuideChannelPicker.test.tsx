@@ -89,7 +89,7 @@ async function renderTab(matches: MatchCounts | null = counts) {
 
 async function openPicker() {
   fireEvent.click(screen.getByRole('button', { name: 'Fix a channel…' }));
-  return screen.getByRole('dialog', { name: "Fix a channel's guide" });
+  return screen.getByRole('dialog', { name: 'Fix a channel' });
 }
 
 /** Types into step 1's field and lets the filter run. */
@@ -401,6 +401,17 @@ describe('Fixing a channel by hand in Settings → EPG', () => {
 
     expect(screen.getByText('Searching…')).toBeInTheDocument();
     expect(removed.some((text) => text.includes('No guide channel'))).toBe(false);
+  });
+
+  it('keeps Tab inside the dialog', async () => {
+    vi.useFakeTimers();
+    await renderTab();
+    const dialog = await openPicker();
+    const close = within(dialog).getByRole('button', { name: 'Close' });
+    close.focus();
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+    // Round to the last control, not out to the page behind
+    expect(within(dialog).getByRole('searchbox')).toHaveFocus();
   });
 
   it('gives the focus back to "Fix a channel…" when it closes', async () => {

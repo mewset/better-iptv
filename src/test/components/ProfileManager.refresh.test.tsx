@@ -59,7 +59,12 @@ describe('ProfileManager refresh of the active profile', () => {
       activeProfileId: 1,
       currentPlaylist: profile,
     });
-    vi.mocked(refreshPlaylist).mockResolvedValue({ added: 1, updated: 0, removed: 0 } as never);
+    vi.mocked(refreshPlaylist).mockResolvedValue({
+      added: 1,
+      updated: 0,
+      removed: 0,
+      total: 1,
+    } as never);
     vi.mocked(getChannels).mockResolvedValue([channel(1, 'SVT1'), channel(2, 'SVT2')]);
     vi.mocked(getPlaylists).mockResolvedValue([
       { ...profile, last_updated: new Date().toISOString() },

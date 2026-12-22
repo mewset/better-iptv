@@ -1,9 +1,12 @@
 import { useState, useMemo, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { X, Search, Lock, Unlock } from 'lucide-react';
+import { Search } from 'lucide-react';
 import type { Channel } from '../../types';
 import { searchChannels } from '../../lib/searchText';
 import { useModalDialog } from '../../hooks/useModalDialog';
+import { cn } from '../../lib/utils';
+import ModalFrame from './ModalFrame';
+import { neutralButton, primaryButton, textField } from './dialogStyles';
 
 interface ChannelBlockingModalProps {
   isOpen: boolean;
@@ -41,7 +44,7 @@ function BlockList({ onClose, channels, initialBlockedIds, onUpdate }: ChannelBl
   const virtualizer = useVirtualizer({
     count: filteredChannels.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 68, // Approximate height of each channel item
+    estimateSize: () => 60, // Height of each channel row
     overscan: 5,
   });
 
@@ -86,140 +89,93 @@ function BlockList({ onClose, channels, initialBlockedIds, onUpdate }: ChannelBl
   };
 
   // Mounted only while open (see above), and Escape is its Cancel.
-  const { dialogProps, titleId } = useModalDialog({ isOpen: true, onCancel: onClose });
+  const dialog = useModalDialog({ isOpen: true, onCancel: onClose });
 
   const allFilteredBlocked = filteredChannels.every((c) => c.id && blockedIds.has(c.id));
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-bg/70 backdrop-blur-sm">
-      <div
-        {...dialogProps}
-        className="flex h-[80vh] w-full max-w-3xl flex-col rounded-lg bg-surface shadow-xl outline-none"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-border p-6">
-          <div>
-            <h3 id={titleId} className="text-xl font-bold text-text">
-              Block channels
-            </h3>
-            <p className="mt-1 text-sm text-text-faint">
-              {blockedIds.size} of {channels.length} channels blocked
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="rounded-lg p-1 hover:bg-surface-hover"
-          >
-            <X className="h-5 w-5 text-text-muted" aria-hidden="true" />
-          </button>
+    <ModalFrame
+      dialog={dialog}
+      title="Block channels"
+      subtitle={`${blockedIds.size.toLocaleString('en-US')} of ${channels.length.toLocaleString('en-US')} channels blocked`}
+      onClose={onClose}
+      className="h-[80vh] max-w-3xl"
+    >
+      <div className="mt-4 flex shrink-0 items-center gap-3">
+        <div className="relative flex-1">
+          <Search
+            className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-text-faint"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search channels..."
+            className={cn(textField, 'pl-11')}
+          />
         </div>
-
-        {/* Search and controls */}
-        <div className="border-b border-border p-4">
-          <div className="flex gap-3">
-            <div className="relative flex-1">
-              <Search
-                className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-faint"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search channels..."
-                className="w-full rounded-lg border border-border-strong bg-surface py-2 pl-10 pr-4 text-text focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent"
-              />
-            </div>
-            <button
-              onClick={toggleAll}
-              className="flex items-center gap-2 rounded-lg border border-border-strong px-4 py-2 hover:bg-surface-hover"
-            >
-              {allFilteredBlocked ? (
-                <>
-                  <Unlock className="h-4 w-4" aria-hidden="true" />
-                  <span className="text-sm">Unblock all</span>
-                </>
-              ) : (
-                <>
-                  <Lock className="h-4 w-4" aria-hidden="true" />
-                  <span className="text-sm">Block all</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Channel list - Virtualized for performance */}
-        <div ref={parentRef} className="flex-1 overflow-y-auto p-4">
-          {filteredChannels.length === 0 ? (
-            <div className="py-12 text-center text-text-faint">No channels found</div>
-          ) : (
-            <div
-              style={{
-                height: `${virtualizer.getTotalSize()}px`,
-                width: '100%',
-                position: 'relative',
-              }}
-            >
-              {virtualizer.getVirtualItems().map((virtualItem) => {
-                const channel = filteredChannels[virtualItem.index];
-                return (
-                  <div
-                    key={virtualItem.key}
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '100%',
-                      height: `${virtualItem.size}px`,
-                      transform: `translateY(${virtualItem.start}px)`,
-                      paddingBottom: '8px',
-                    }}
-                  >
-                    <label className="flex h-full cursor-pointer items-center gap-3 rounded-lg border border-border p-3 hover:bg-surface-hover">
-                      <input
-                        type="checkbox"
-                        checked={channel.id ? blockedIds.has(channel.id) : false}
-                        onChange={() => toggleChannel(channel.id)}
-                        className="h-4 w-4 rounded border-border-strong accent-accent focus:ring-2 focus:ring-accent"
-                      />
-                      <div className="flex-1">
-                        <div className="font-medium text-text">{channel.name}</div>
-                        {channel.group_name && (
-                          <div className="text-sm text-text-muted">{channel.group_name}</div>
-                        )}
-                      </div>
-                      {channel.id && blockedIds.has(channel.id) && (
-                        <Lock className="h-4 w-4 text-danger" aria-hidden="true" />
-                      )}
-                    </label>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-between border-t border-border p-6">
-          <div className="text-sm text-text-faint">{filteredChannels.length} channels shown</div>
-          <div className="flex gap-3">
-            <button
-              onClick={onClose}
-              className="rounded-lg bg-surface-2 px-4 py-2 text-text hover:bg-surface-hover"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleDone}
-              className="rounded-lg bg-accent px-4 py-2 text-on-accent hover:bg-accent-hover"
-            >
-              Done
-            </button>
-          </div>
-        </div>
+        <button type="button" onClick={toggleAll} className={cn(neutralButton, 'h-11')}>
+          {allFilteredBlocked ? 'Unblock all' : 'Block all'}
+        </button>
       </div>
-    </div>
+
+      {/* Channel list - Virtualized for performance */}
+      <div ref={parentRef} className="-mx-2 mt-3 min-h-0 flex-1 overflow-y-auto">
+        {filteredChannels.length === 0 ? (
+          <div className="py-12 text-center text-sm text-text-muted">No channels found</div>
+        ) : (
+          <div
+            style={{
+              height: `${virtualizer.getTotalSize()}px`,
+              width: '100%',
+              position: 'relative',
+            }}
+          >
+            {virtualizer.getVirtualItems().map((virtualItem) => {
+              const channel = filteredChannels[virtualItem.index];
+              return (
+                <div
+                  key={virtualItem.key}
+                  className={virtualItem.index > 0 ? 'border-t border-border' : undefined}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: `${virtualItem.size}px`,
+                    transform: `translateY(${virtualItem.start}px)`,
+                  }}
+                >
+                  <label className="flex h-full cursor-pointer items-center gap-3 rounded-lg px-2 hover:bg-text/5">
+                    <input
+                      type="checkbox"
+                      checked={channel.id ? blockedIds.has(channel.id) : false}
+                      onChange={() => toggleChannel(channel.id)}
+                      className="h-4 w-4 shrink-0 rounded border-border-strong accent-accent focus:ring-2 focus:ring-accent"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-text">{channel.name}</div>
+                      {channel.group_name && (
+                        <div className="truncate text-xs text-text-muted">{channel.group_name}</div>
+                      )}
+                    </div>
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="mt-4 flex shrink-0 justify-end gap-3">
+        <button type="button" onClick={onClose} className={neutralButton}>
+          Cancel
+        </button>
+        <button type="button" onClick={handleDone} className={primaryButton}>
+          Done
+        </button>
+      </div>
+    </ModalFrame>
   );
 }
