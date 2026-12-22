@@ -20,6 +20,7 @@ A simple overview of new features and improvements.
 - Better IPTV uses less memory while it is left open
 - Home has a rotating banner and rows you can scroll sideways: what's on your favourite channels now, your favourite movies and series, and today's genres
 - The player window opens right away, before the picture has started
+- Updated the dialogs to match the new look from 3.0.0
 
 ### Fixes
 
