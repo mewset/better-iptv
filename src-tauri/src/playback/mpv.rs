@@ -203,6 +203,8 @@ pub struct MpvPlaybackOptions<'a> {
     pub user_agent: Option<&'a str>,
     /// Seconds into the first file to start at (resuming).
     pub start_secs: Option<f64>,
+    /// The app's own controls in place of mpv's.
+    pub controls: Option<&'a super::controls::PlayerControls>,
 }
 
 impl MpvPlayer {
@@ -378,6 +380,9 @@ impl MpvPlayer {
         // Build MPV command
         let mut cmd = mpv_command();
         Self::apply_args(&mut cmd, options);
+        if let Some(controls) = options.controls {
+            cmd.args(super::controls::args(controls, &[]));
+        }
         cmd.args(Self::stream_args(url, options));
 
         // Log and spawn
@@ -450,6 +455,10 @@ impl MpvPlayer {
             ..*options
         };
         Self::apply_args(&mut cmd, &queue_options);
+
+        if let Some(controls) = options.controls {
+            cmd.args(super::controls::args(controls, titles));
+        }
 
         // Add all URLs as arguments (MPV will play them in sequence)
         cmd.args(Self::queue_args(urls, titles, options.start_secs));
@@ -1018,6 +1027,7 @@ mod tests {
             start_volume: None,
             user_agent: None,
             start_secs: None,
+            controls: None,
         }
     }
 

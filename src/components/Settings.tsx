@@ -121,6 +121,7 @@ export default function Settings({ onClose, initialTab = 'general', leaveRef }: 
   const [deinterlace, setDeinterlace] = useState<DeinterlaceMode>('auto');
   const [startFullscreen, setStartFullscreen] = useState(false);
   const [multipleWindows, setMultipleWindows] = useState(false);
+  const [appControls, setAppControls] = useState(true);
   const [cacheSecs, setCacheSecs] = useState(30);
   const [startVolume, setStartVolume] = useState(100);
   const [audioLang, setAudioLang] = useState<LanguageCode>('none');
@@ -180,6 +181,7 @@ export default function Settings({ onClose, initialTab = 'general', leaveRef }: 
     deinterlace,
     startFullscreen,
     multipleWindows,
+    appControls,
     cacheSecs,
     startVolume,
     audioLang,
@@ -263,6 +265,7 @@ export default function Settings({ onClose, initialTab = 'general', leaveRef }: 
           savedDeinterlace,
           savedStartFullscreen,
           savedMultipleWindows,
+          savedAppControls,
           savedCacheSecs,
           savedStartVolume,
           savedHwAccel,
@@ -283,6 +286,7 @@ export default function Settings({ onClose, initialTab = 'general', leaveRef }: 
           getSetting('mpv_deinterlace'),
           getSetting('mpv_start_fullscreen'),
           getSetting('mpv_multiple_windows'),
+          getSetting('mpv_app_controls'),
           getSetting('mpv_cache_secs'),
           getSetting('mpv_start_volume'),
           getSetting('mpv_hardware_acceleration'),
@@ -327,6 +331,7 @@ export default function Settings({ onClose, initialTab = 'general', leaveRef }: 
         if (savedDeinterlace) setDeinterlace(savedDeinterlace as DeinterlaceMode);
         if (savedStartFullscreen) setStartFullscreen(savedStartFullscreen === 'true');
         if (savedMultipleWindows) setMultipleWindows(savedMultipleWindows === 'true');
+        if (savedAppControls) setAppControls(savedAppControls !== 'false');
         if (savedCacheSecs) setCacheSecs(Number(savedCacheSecs) || 30);
         if (savedStartVolume) setStartVolume(Number(savedStartVolume));
         if (savedHwAccel !== null && savedHwAccel !== undefined) {
@@ -571,6 +576,7 @@ export default function Settings({ onClose, initialTab = 'general', leaveRef }: 
       await setSetting('mpv_deinterlace', deinterlace);
       await setSetting('mpv_start_fullscreen', startFullscreen.toString());
       await setSetting('mpv_multiple_windows', multipleWindows.toString());
+      await setSetting('mpv_app_controls', appControls.toString());
       await setSetting('mpv_cache_secs', cacheSecs.toString());
       await setSetting('mpv_start_volume', startVolume.toString());
 
@@ -681,6 +687,8 @@ export default function Settings({ onClose, initialTab = 'general', leaveRef }: 
                   onStartFullscreenChange={setStartFullscreen}
                   multipleWindows={multipleWindows}
                   onMultipleWindowsChange={setMultipleWindows}
+                  appControls={appControls}
+                  onAppControlsChange={setAppControls}
                   cacheSecs={cacheSecs}
                   onCacheSecsChange={setCacheSecs}
                   startVolume={startVolume}

@@ -1,3 +1,4 @@
+pub mod controls;
 pub mod ipc;
 pub mod mpv;
 pub mod progress;
@@ -29,6 +30,8 @@ pub struct PlaybackSettings {
     /// Not an mpv option: whether a start may open a window beside the one
     /// playing instead of replacing it (Settings → Playback).
     pub multiple_windows: bool,
+    /// The app's own controls in place of mpv's, unless the viewer turned them off.
+    pub controls: Option<controls::PlayerControls>,
 }
 
 impl PlaybackSettings {
@@ -45,6 +48,7 @@ impl PlaybackSettings {
             start_volume: self.start_volume,
             user_agent: self.user_agent.as_deref(),
             start_secs: self.start_secs,
+            controls: self.controls.as_ref(),
         }
     }
 }
@@ -198,6 +202,7 @@ mod tests {
             user_agent: None,
             start_secs: None,
             multiple_windows: false,
+            controls: None,
         }
     }
 

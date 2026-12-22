@@ -180,7 +180,7 @@ describe('Settings as a view', () => {
     render(<Settings onClose={vi.fn()} />);
 
     // Sequential loading would show exactly one pending call here.
-    await waitFor(() => expect(release).toHaveLength(19));
+    await waitFor(() => expect(release).toHaveLength(20));
     release.forEach((r) => r());
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled());
   });
@@ -632,6 +632,10 @@ describe('Settings as a view', () => {
     });
     expect(multipleWindows).not.toBeChecked();
     fireEvent.click(multipleWindows);
+    // On until turned off
+    const appControls = screen.getByRole('checkbox', { name: 'Better IPTV player controls' });
+    expect(appControls).toBeChecked();
+    fireEvent.click(appControls);
     for (const name of [
       'Video output',
       'Deinterlacing',
@@ -659,6 +663,7 @@ describe('Settings as a view', () => {
       expect(setSetting).toHaveBeenCalledWith('mpv_hardware_acceleration', 'false')
     );
     expect(setSetting).toHaveBeenCalledWith('mpv_multiple_windows', 'true');
+    expect(setSetting).toHaveBeenCalledWith('mpv_app_controls', 'false');
   });
 
   it('with a PIN set, the Parental section shows and changes nothing until the PIN is entered', async () => {

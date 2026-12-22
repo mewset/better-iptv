@@ -1,10 +1,12 @@
 use crate::commands::{progress, with_db};
 use crate::db::queries;
 use crate::error::AppError;
+use crate::playback::controls::{self, PlayerControls};
 use crate::playback::mpv::PlayerWindow;
 use crate::playback::{self, ipc, PlaybackSettings};
 use crate::state::{AppState, CurrentChannel};
-use log::info;
+use log::{info, warn};
+use std::path::Path;
 use tauri::State;
 
 const MPV_SETTING_KEYS: &[&str] = &[
@@ -76,7 +78,35 @@ pub fn build_playback_options(
         user_agent: Some(user_agent),
         start_secs: None,
         multiple_windows,
+        controls: None,
     })
+}
+
+/// The app's own player controls for what is about to play, unless they are
+/// turned off. A script that cannot be written leaves mpv's own.
+pub fn player_controls(
+    db: &rusqlite::Connection,
+    data_dir: Option<&Path>,
+    live: bool,
+    series: Option<String>,
+) -> Result<Option<PlayerControls>, AppError> {
+    if queries::get_setting(db, "mpv_app_controls")?.as_deref() == Some("false") {
+        return Ok(None);
+    }
+    let Some(dir) = data_dir else {
+        return Ok(None);
+    };
+    match controls::install(dir) {
+        Ok(script) => Ok(Some(PlayerControls {
+            script,
+            live,
+            series,
+        })),
+        Err(e) => {
+            warn!("Could not write the player controls, mpv's own are used: {e}");
+            Ok(None)
+        }
+    }
 }
 
 #[tauri::command]
@@ -96,6 +126,7 @@ pub async fn play_channel(
     channel_id: i64,
     start_secs: Option<f64>,
 ) -> Result<PlayerWindow, AppError> {
+    let db_path = state.db_path.clone();
     let (channel, settings) = with_db(&state.pool, move |conn| {
         let channel = queries::get_channel_by_id(conn, channel_id)?
             .ok_or(AppError::ChannelNotFound(channel_id))?;
@@ -103,6 +134,8 @@ pub async fn play_channel(
         if channel.content_type == "vod" {
             settings.start_secs = start_secs;
         }
+        let live = channel.content_type == "live";
+        settings.controls = player_controls(conn, db_path.parent(), live, None)?;
         Ok((channel, settings))
     })
     .await?;
@@ -158,4 +191,36 @@ pub async fn playback_status(
     state: State<'_, AppState>,
 ) -> Result<playback::mpv::PlaybackStatus, AppError> {
     playback::status(state.mpv_player.clone()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_controls_are_used_unless_turned_off() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::init_schema(&conn).unwrap();
+        let dir = std::env::temp_dir().join(format!("biptv-setting-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let on = player_controls(&conn, Some(&dir), true, None)
+            .unwrap()
+            .unwrap();
+        assert!(on.live && on.script.is_file());
+
+        // Nowhere to write the script: mpv's own controls, and it still plays
+        let missing = dir.join("missing");
+        assert_eq!(
+            player_controls(&conn, Some(&missing), true, None).unwrap(),
+            None
+        );
+
+        crate::db::mutations::set_setting(&conn, "mpv_app_controls", "false").unwrap();
+        assert_eq!(
+            player_controls(&conn, Some(&dir), true, None).unwrap(),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

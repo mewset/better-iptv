@@ -22,6 +22,8 @@ interface PlaybackTabProps {
   onStartFullscreenChange: (enabled: boolean) => void;
   multipleWindows: boolean;
   onMultipleWindowsChange: (enabled: boolean) => void;
+  appControls: boolean;
+  onAppControlsChange: (enabled: boolean) => void;
 
   // Cache
   cacheSecs: number;
@@ -49,6 +51,8 @@ export default function PlaybackTab({
   onStartFullscreenChange,
   multipleWindows,
   onMultipleWindowsChange,
+  appControls,
+  onAppControlsChange,
   cacheSecs,
   onCacheSecsChange,
   startVolume,
@@ -137,6 +141,13 @@ export default function PlaybackTab({
             description="Open each new channel in its own player window. The app follows the first one; close the others in the player."
             checked={multipleWindows}
             onChange={onMultipleWindowsChange}
+          />
+
+          <ToggleRow
+            title="Better IPTV player controls"
+            description="Controls in the style of the app, in place of mpv's own. Not used if your mpv.conf has osc=no."
+            checked={appControls}
+            onChange={onAppControlsChange}
           />
         </div>
       </section>

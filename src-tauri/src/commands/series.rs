@@ -1,4 +1,4 @@
-use crate::commands::playback::build_playback_options;
+use crate::commands::playback::{build_playback_options, player_controls};
 use crate::commands::playlist::get_playlist_user_agent;
 use crate::commands::{progress, with_db};
 use crate::db::queries;
@@ -75,8 +75,15 @@ pub async fn play_episode_with_season(
     let first_url = urls[0].clone();
 
     let title_for_settings = first_title.clone();
+    let db_path = state.db_path.clone();
     let mut settings = with_db(&state.pool, move |conn| {
-        build_playback_options(conn, Some(&title_for_settings))
+        let mut settings = build_playback_options(conn, Some(&title_for_settings))?;
+        let series = match series_channel_id {
+            Some(id) => queries::get_channel_by_id(conn, id)?.map(|c| c.name),
+            None => None,
+        };
+        settings.controls = player_controls(conn, db_path.parent(), false, series)?;
+        Ok(settings)
     })
     .await?;
     settings.start_secs = start_secs;
@@ -140,10 +147,13 @@ pub async fn play_series_episodes(
     }
 
     let ids = episode_ids.clone();
+    let db_path = state.db_path.clone();
     let (episodes, mut settings) = with_db(&state.pool, move |conn| {
         let rows = queries::get_series_episodes_by_ids(conn, &ids)?;
         let ordered = series_domain::order_episodes_by_ids(rows, &ids)?;
-        let settings = build_playback_options(conn, Some(&ordered[0].title))?;
+        let mut settings = build_playback_options(conn, Some(&ordered[0].title))?;
+        let series = queries::get_channel_by_id(conn, ordered[0].series_channel_id)?;
+        settings.controls = player_controls(conn, db_path.parent(), false, series.map(|c| c.name))?;
         Ok((ordered, settings))
     })
     .await?;
