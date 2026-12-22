@@ -7,7 +7,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::time::Duration;
 
 /// Where MPV listens for this app instance: one path per process, so two
 /// running copies of the app never talk to each other's player.
@@ -42,8 +41,6 @@ struct Reply {
     error: Option<String>,
     data: Option<Value>,
 }
-
-const TIMEOUT: Duration = Duration::from_millis(800);
 
 /// Ask MPV where it is. None when no player answers (not started yet,
 /// exited, or busy past the timeout) or nothing is loaded.
@@ -150,8 +147,10 @@ fn send(path: &str, commands: &[Value]) -> Option<Vec<Option<Value>>> {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::TIMEOUT;
     use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    const TIMEOUT: Duration = Duration::from_millis(800);
 
     pub type Conn = UnixStream;
 
