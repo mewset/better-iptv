@@ -3,7 +3,7 @@
 All notable changes to Better IPTV will be documented in this file.
 This file is a developer-changelog, aimed towards development changes.
 
-## [Unreleased]
+## [3.6.0] - 2026-12-25
 
 ### Added
 

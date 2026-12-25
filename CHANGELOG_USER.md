@@ -4,7 +4,7 @@ A simple overview of new features and improvements.
 
 ---
 
-## Unreleased
+## Version 3.6.0 (December 25, 2026)
 
 ### New Features
 
