@@ -3,6 +3,19 @@
 All notable changes to Better IPTV will be documented in this file.
 This file is a developer-changelog, aimed towards development changes.
 
+## [Unreleased]
+
+### Changed
+
+- **Search: results follow the typing** - the search in `MainScreen` waited 300 ms after the last key, most of the time to results. It now waits 20 ms (`KEY_PAINT_MS`), just over a frame, so the letter is painted before the filtering starts. The guide keeps 300 ms (each new set of rows asks the backend for programmes), and so do lists over 50,000 channels (`LONG_LIST`), where one search can outlast the gap between two keys. Last key to painted results at 26k channels, first search, median of 5: WebKitGTK 351 -> 50 ms, Chromium 338 -> 41 ms, Chromium at 4x CPU throttle 456 -> 110 ms
+  - The cost: more logos are requested while typing (Live 9 -> 35 for a six-letter word at 120 ms per key), and at 6x throttle a letter in the first search can be painted up to about 0.2 s late. IPC calls are unchanged
+- **Xtream: an unreachable provider is reported after three attempts** - the retries in `playlist/xtream.rs` were limited by time only (60 s), so a refused connection, no network, a failed DNS lookup, a 5xx or a 429 kept an import, a refresh or a series page waiting. `ApiBackoff` adds a limit of two retries, about 0.5 and 1 s apart; what counts as retryable and the 60 s limit are unchanged. Refused connection, median of 9: 56.1 -> 1.6 s, and 3 requests instead of 9-11
+  - The cost: an outage with more than about 2 s left when the call starts now fails instead of being waited out. A provider that accepts the connection and never answers still takes 60 s
+
+### Fixed
+
+- **A connect timeout reads "Could not connect"** - `http::download_error` tested `is_timeout` before `is_connect`, and reqwest marks a connect timeout as both, so it was reported as "stopped sending data". Applies to playlist and guide downloads too
+
 ## [3.6.0] - 2026-12-25
 
 ### Added
