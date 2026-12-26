@@ -127,6 +127,18 @@ const NO_FEATURED: FeaturedTitle[] = [];
 /** The same for Home's rows. */
 const NO_CHANNELS: Channel[] = [];
 
+/**
+ * How long a search waits after a key. Normally just over a frame: the letter
+ * is painted first, then the results follow it, key by key. Where one search
+ * is too much work to do between two keys it waits for a pause in the typing
+ * instead: in a very long list, and in the guide, which asks the backend for
+ * the programmes of every new set of rows.
+ */
+const KEY_PAINT_MS = 20;
+const TYPING_PAUSE_MS = 300;
+/** Above this a search takes longer than the gap between two keys on a slow computer. */
+const LONG_LIST = 50_000;
+
 export default function MainScreen() {
   // Search & filters
   const searchQuery = usePlayerStore((s) => s.searchQuery);
@@ -141,7 +153,12 @@ export default function MainScreen() {
   const setContentTypeFilter = usePlayerStore((s) => s.setContentTypeFilter);
   const setCategoryFilter = usePlayerStore((s) => s.setCategoryFilter);
   const setCategoryGroups = usePlayerStore((s) => s.setCategoryGroups);
-  const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
+  const searchWait = usePlayerStore((s) =>
+    s.contentTypeFilter === 'guide' || s.channels.length > LONG_LIST
+      ? TYPING_PAUSE_MS
+      : KEY_PAINT_MS
+  );
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, searchWait);
   const trimmedQuery = debouncedSearchQuery.trim();
 
   // Consolidated channel filtering (content type, category, parental, search)
