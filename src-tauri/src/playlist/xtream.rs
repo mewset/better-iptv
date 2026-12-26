@@ -2,7 +2,7 @@ use crate::db::models::Channel;
 use crate::http::{download_error, get_http_client, BULK_DOWNLOAD_TIMEOUT};
 use crate::utils::{mask_credentials, CREDENTIAL, PATH_CREDENTIAL};
 use anyhow::{Context, Result};
-use backoff::{future::retry, ExponentialBackoff};
+use backoff::{backoff::Backoff, future::retry, ExponentialBackoff};
 use log::warn;
 use percent_encoding::utf8_percent_encode;
 use serde::de::DeserializeOwned;
@@ -520,14 +520,40 @@ impl ExpectedSections {
     }
 }
 
-/// Create exponential backoff configuration for API retries
-fn create_backoff() -> ExponentialBackoff {
-    ExponentialBackoff {
-        initial_interval: Duration::from_millis(500),
-        max_interval: Duration::from_secs(10),
-        max_elapsed_time: Some(Duration::from_secs(60)),
-        multiplier: 2.0,
-        ..ExponentialBackoff::default()
+/// How many times one API call is retried after its first attempt fails.
+const MAX_RETRIES: u32 = 2;
+
+/// The retry policy for API calls. `backoff` can only limit the elapsed time,
+/// which let a provider that fails at once be asked about ten times in a
+/// minute; this adds a limit on the number of retries.
+struct ApiBackoff {
+    waits: ExponentialBackoff,
+    retries_left: u32,
+}
+
+impl Backoff for ApiBackoff {
+    fn reset(&mut self) {
+        self.waits.reset();
+        self.retries_left = MAX_RETRIES;
+    }
+
+    fn next_backoff(&mut self) -> Option<Duration> {
+        self.retries_left = self.retries_left.checked_sub(1)?;
+        self.waits.next_backoff()
+    }
+}
+
+/// Three attempts in all, about 0.5 s and 1 s apart. The elapsed limit is for
+/// attempts that are slow to fail: a silent connection takes 30 s to give up.
+fn create_backoff() -> ApiBackoff {
+    ApiBackoff {
+        waits: ExponentialBackoff {
+            initial_interval: Duration::from_millis(500),
+            max_elapsed_time: Some(Duration::from_secs(60)),
+            multiplier: 2.0,
+            ..ExponentialBackoff::default()
+        },
+        retries_left: MAX_RETRIES,
     }
 }
 
@@ -779,7 +805,7 @@ async fn fetch_categories(
 /// rather than a stream list. This is a single attempt with no retry, unlike
 /// the import calls: the only thing read from it is the expiry date shown in
 /// settings, and a caller that cannot reach the panel falls back to the last
-/// value it stored. Sixty seconds of retries for a line of text is not a trade
+/// value it stored. Waiting through retries for a line of text is not a trade
 /// worth making.
 pub async fn fetch_user_info(
     creds: &XtreamCredentials,
@@ -1787,8 +1813,11 @@ mod epg_id_tests {
 
 #[cfg(test)]
 mod retry_tests {
-    use super::is_retryable_status;
+    use super::{create_backoff, fetch_json_with_retry, is_retryable_status};
+    use crate::http::test_server::{respond, serve};
+    use backoff::backoff::Backoff;
     use reqwest::StatusCode;
+    use std::time::Duration;
 
     #[test]
     fn server_errors_and_throttling_are_retried() {
@@ -1807,6 +1836,55 @@ mod retry_tests {
         assert!(!is_retryable_status(StatusCode::FORBIDDEN));
         assert!(!is_retryable_status(StatusCode::NOT_FOUND));
         assert!(!is_retryable_status(StatusCode::BAD_REQUEST));
+    }
+
+    #[test]
+    fn a_call_waits_twice_and_then_gives_up() {
+        let mut backoff = create_backoff();
+
+        // About 0.5 s and 1 s; the crate spreads each wait by half of it
+        let first = backoff.next_backoff().unwrap();
+        let second = backoff.next_backoff().unwrap();
+        assert!((250..=750).contains(&first.as_millis()), "{first:?}");
+        assert!((500..=1500).contains(&second.as_millis()), "{second:?}");
+        assert_eq!(backoff.next_backoff(), None);
+
+        // `retry` resets the policy before it starts
+        backoff.reset();
+        assert!(backoff.next_backoff().is_some());
+        assert!(backoff.next_backoff().is_some());
+        assert_eq!(backoff.next_backoff(), None);
+    }
+
+    #[test]
+    fn no_attempt_starts_after_a_minute() {
+        // Two silent stalls of 30 s each
+        let mut backoff = create_backoff();
+        assert!(backoff.next_backoff().is_some());
+        backoff.waits.start_time -= Duration::from_secs(60);
+        assert_eq!(backoff.next_backoff(), None);
+    }
+
+    #[tokio::test]
+    async fn a_failing_call_sends_three_requests_at_most() {
+        // The two real waits of the policy, for both calls at the same time
+        let error = || respond("500 Internal Server Error", b"");
+        let down = serve(vec![error()]).await;
+        let hiccup = serve(vec![error(), error(), respond("200 OK", b"[1,2]")]).await;
+
+        let (failed, recovered) = tokio::join!(
+            fetch_json_with_retry::<Vec<u32>>(&down.base, "live streams", None),
+            fetch_json_with_retry::<Vec<u32>>(&hiccup.base, "live streams", None),
+        );
+
+        assert_eq!(
+            failed.unwrap_err().to_string(),
+            "Could not load the live streams from the provider: \
+             The provider answered 500 Internal Server Error"
+        );
+        assert_eq!(down.connections(), 3);
+        assert_eq!(recovered.unwrap(), vec![1, 2]);
+        assert_eq!(hiccup.connections(), 3);
     }
 }
 
