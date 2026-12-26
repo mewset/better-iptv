@@ -5,6 +5,15 @@ This file is a developer-changelog, aimed towards development changes.
 
 ## [Unreleased]
 
+### Added
+
+- **The player reconnects when a stream drops** - mpv retries a lost connection within milliseconds and then reports the end of the file, so a provider gone for a few seconds closed a channel or a film, and moved a series on to its next episode. `playback/reconnect.lua`, written to the app data folder and loaded by `playback/reconnect.rs` for every window and queue, opens the same entry again, a film or an episode where it was, and shows "Connection lost. Reconnecting…" meanwhile
+  - At most seven attempts, after 0.5, 1, 2, 4, 8, 15 and 30 s, then mpv exits with an error. The attempts are given back once the stream has played for 30 s
+  - Left alone: a stream that never opened (a dead channel still fails at once), an end within 10 s of the length, and a live entry with a file size that played to its end (a recording). The window can be closed while it waits
+  - While it waits mpv is idle with no playlist entry, and `playback::ipc::player_state` answers nothing then, so the dock keeps its episode
+  - Run against a local fake provider in mpv 0.34.1 and 0.42.0 (HLS, MPEG-TS, films, queues), and by hand against a real one. Not run on Windows or macOS
+  - Known limits: an HLS recording listed as a live channel, or a recording from a server without range support, starts over after its end. When a stream is cut inside a video frame, mpv 0.42 with `vaapi-copy` decoding can stay on the last picture without ending the file, and then nothing reconnects; seen without the script too, not with plain `vaapi`
+
 ### Changed
 
 - **Search: results follow the typing** - the search in `MainScreen` waited 300 ms after the last key, most of the time to results. It now waits 20 ms (`KEY_PAINT_MS`), just over a frame, so the letter is painted before the filtering starts. The guide keeps 300 ms (each new set of rows asks the backend for programmes), and so do lists over 50,000 channels (`LONG_LIST`), where one search can outlast the gap between two keys. Last key to painted results at 26k channels, first search, median of 5: WebKitGTK 351 -> 50 ms, Chromium 338 -> 41 ms, Chromium at 4x CPU throttle 456 -> 110 ms

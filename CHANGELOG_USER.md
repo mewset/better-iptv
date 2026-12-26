@@ -10,6 +10,7 @@ A simple overview of new features and improvements.
 
 - Search results now show up faster while you type
 - When an Xtream provider can't be reached, the app now usually tells you within seconds instead of after a long wait
+- The player now reconnects when a stream is interrupted for a short while, instead of closing
 
 ## Version 3.6.0 (December 25, 2026)
 
