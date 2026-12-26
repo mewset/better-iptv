@@ -75,7 +75,10 @@ pub fn download_error(
     started: std::time::Instant,
     deadline: Duration,
 ) -> anyhow::Error {
-    let message = if e.is_timeout() {
+    // A connect timeout is both kinds: nothing was reached, so nothing stalled
+    let message = if e.is_connect() {
+        format!("Could not connect to the {server}")
+    } else if e.is_timeout() {
         // reqwest does not say which limit fired; the deadline can only have
         // fired once the whole of it has passed
         if started.elapsed() + Duration::from_millis(500) >= deadline {
@@ -85,8 +88,6 @@ pub fn download_error(
         } else {
             format!("The {server} stopped sending data")
         }
-    } else if e.is_connect() {
-        format!("Could not connect to the {server}")
     } else if e.is_builder() {
         // No request could be made from the address, so nothing was sent
         format!("The address of the {server} is not a web address")
@@ -353,6 +354,39 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(err.to_string(), "Could not connect to the EPG server");
+    }
+
+    #[tokio::test]
+    async fn a_connect_timeout_is_reported_as_no_connection() {
+        // The handshake is part of connecting: a server that accepts the
+        // socket and never answers it runs into the connect timeout
+        let server = serve(vec![vec![Step::Hang]]).await;
+        let url = server.base.replace("http://", "https://");
+        let client = Client::builder()
+            .connect_timeout(Duration::from_millis(100))
+            .build()
+            .unwrap();
+
+        let err = fetch(&client, &url, Some(Duration::from_secs(10)))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.to_string(), "Could not connect to the EPG server");
+    }
+
+    #[tokio::test]
+    async fn a_deadline_that_passes_while_connecting_still_names_the_deadline() {
+        let server = serve(vec![vec![Step::Hang]]).await;
+        let url = server.base.replace("http://", "https://");
+
+        let err = fetch(&scaled_client(), &url, Some(Duration::from_millis(200)))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "The download from the EPG server took longer than 1 minute"
+        );
     }
 
     #[test]
