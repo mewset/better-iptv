@@ -205,6 +205,8 @@ pub struct MpvPlaybackOptions<'a> {
     pub start_secs: Option<f64>,
     /// The app's own controls in place of mpv's.
     pub controls: Option<&'a super::controls::PlayerControls>,
+    /// Opens a stream again when its connection is lost.
+    pub reconnect: Option<&'a super::reconnect::Reconnect>,
 }
 
 impl MpvPlayer {
@@ -288,6 +290,11 @@ impl MpvPlayer {
         cmd.arg("--cache=yes")
             .arg(format!("--cache-secs={}", cache_secs))
             .arg("--demuxer-max-bytes=100M");
+
+        // Picking the stream up again when its connection is lost
+        if let Some(reconnect) = options.reconnect {
+            cmd.args(super::reconnect::args(reconnect));
+        }
 
         // Logging
         cmd.arg("--msg-level=all=error");
@@ -1028,6 +1035,7 @@ mod tests {
             user_agent: None,
             start_secs: None,
             controls: None,
+            reconnect: None,
         }
     }
 

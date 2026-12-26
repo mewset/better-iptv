@@ -3,6 +3,7 @@ use crate::db::queries;
 use crate::error::AppError;
 use crate::playback::controls::{self, PlayerControls};
 use crate::playback::mpv::PlayerWindow;
+use crate::playback::reconnect::{self, Reconnect};
 use crate::playback::{self, ipc, PlaybackSettings};
 use crate::state::{AppState, CurrentChannel};
 use log::{info, warn};
@@ -79,6 +80,7 @@ pub fn build_playback_options(
         start_secs: None,
         multiple_windows,
         controls: None,
+        reconnect: None,
     })
 }
 
@@ -105,6 +107,18 @@ pub fn player_controls(
         Err(e) => {
             warn!("Could not write the player controls, mpv's own are used: {e}");
             Ok(None)
+        }
+    }
+}
+
+/// The script that opens a stream again when its connection is lost. Without
+/// it (it cannot be written) the stream still plays.
+pub fn reconnect_script(data_dir: Option<&Path>, live: bool) -> Option<Reconnect> {
+    match reconnect::install(data_dir?) {
+        Ok(script) => Some(Reconnect { script, live }),
+        Err(e) => {
+            warn!("Could not write the reconnect script, a lost stream will end: {e}");
+            None
         }
     }
 }
@@ -136,6 +150,7 @@ pub async fn play_channel(
         }
         let live = channel.content_type == "live";
         settings.controls = player_controls(conn, db_path.parent(), live, None)?;
+        settings.reconnect = reconnect_script(db_path.parent(), live);
         Ok((channel, settings))
     })
     .await?;
@@ -221,6 +236,16 @@ mod tests {
             player_controls(&conn, Some(&dir), true, None).unwrap(),
             None
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stream_plays_without_the_reconnect_script_when_it_cannot_be_written() {
+        let dir = std::env::temp_dir().join(format!("biptv-reconnect-{}", std::process::id()));
+        assert_eq!(reconnect_script(Some(&dir), true), None);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = reconnect_script(Some(&dir), true).unwrap();
+        assert!(script.live && script.script.is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

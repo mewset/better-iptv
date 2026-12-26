@@ -2,12 +2,26 @@ pub mod controls;
 pub mod ipc;
 pub mod mpv;
 pub mod progress;
+pub mod reconnect;
 
 use crate::error::AppError;
 use mpv::{MpvPlaybackOptions, MpvPlayer, PlaybackStatus, PlayerWindow};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+
+/// Write one of the app's mpv scripts into `dir` and return its path. Left
+/// alone when it is already there as it should be, so a player starting
+/// beside another never reads a half-written file.
+fn install_script(dir: &Path, name: &str, script: &str) -> io::Result<PathBuf> {
+    let path = dir.join(name);
+    if !std::fs::read(&path).is_ok_and(|current| current == script.as_bytes()) {
+        std::fs::write(&path, script)?;
+    }
+    Ok(path)
+}
 
 /// The MPV controller shared between commands.
 pub type SharedPlayer = Arc<Mutex<MpvPlayer>>;
@@ -32,6 +46,8 @@ pub struct PlaybackSettings {
     pub multiple_windows: bool,
     /// The app's own controls in place of mpv's, unless the viewer turned them off.
     pub controls: Option<controls::PlayerControls>,
+    /// Opens a stream again when its connection is lost.
+    pub reconnect: Option<reconnect::Reconnect>,
 }
 
 impl PlaybackSettings {
@@ -49,6 +65,7 @@ impl PlaybackSettings {
             user_agent: self.user_agent.as_deref(),
             start_secs: self.start_secs,
             controls: self.controls.as_ref(),
+            reconnect: self.reconnect.as_ref(),
         }
     }
 }
@@ -203,6 +220,7 @@ mod tests {
             start_secs: None,
             multiple_windows: false,
             controls: None,
+            reconnect: None,
         }
     }
 

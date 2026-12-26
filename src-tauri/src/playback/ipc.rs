@@ -67,12 +67,13 @@ pub struct PlayerState {
 }
 
 /// Ask MPV whether it is paused and which entry plays; None when no player
-/// answers.
+/// answers or it is between entries (the connection was lost and it waits to
+/// open the same one again), so the dock keeps what it shows.
 pub fn player_state(path: &str) -> Option<PlayerState> {
     let [paused, playlist_pos] = get_properties(path, ["pause", "playlist-pos"])?;
     Some(PlayerState {
         paused: paused.and_then(|v| v.as_bool())?,
-        playlist_pos: entry(playlist_pos),
+        playlist_pos: usize::try_from(playlist_pos?.as_i64()?).ok()?,
     })
 }
 
@@ -276,6 +277,16 @@ mod tests {
                 playlist_pos: 3
             })
         );
+    }
+
+    #[test]
+    fn player_state_has_no_answer_between_entries() {
+        let path = socket("between");
+        fake(&path, 2, |command| match command[1].as_str().unwrap() {
+            "pause" => Some(json!(false)),
+            _ => Some(json!(-1)),
+        });
+        assert_eq!(player_state(path.to_str().unwrap()), None);
     }
 
     #[test]

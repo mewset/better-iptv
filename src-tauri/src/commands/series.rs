@@ -1,4 +1,4 @@
-use crate::commands::playback::{build_playback_options, player_controls};
+use crate::commands::playback::{build_playback_options, player_controls, reconnect_script};
 use crate::commands::playlist::get_playlist_user_agent;
 use crate::commands::{progress, with_db};
 use crate::db::queries;
@@ -83,6 +83,7 @@ pub async fn play_episode_with_season(
             None => None,
         };
         settings.controls = player_controls(conn, db_path.parent(), false, series)?;
+        settings.reconnect = reconnect_script(db_path.parent(), false);
         Ok(settings)
     })
     .await?;
@@ -154,6 +155,7 @@ pub async fn play_series_episodes(
         let mut settings = build_playback_options(conn, Some(&ordered[0].title))?;
         let series = queries::get_channel_by_id(conn, ordered[0].series_channel_id)?;
         settings.controls = player_controls(conn, db_path.parent(), false, series.map(|c| c.name))?;
+        settings.reconnect = reconnect_script(db_path.parent(), false);
         Ok((ordered, settings))
     })
     .await?;

@@ -22,15 +22,9 @@ pub struct PlayerControls {
     pub series: Option<String>,
 }
 
-/// Write the script into `dir` and return its path. Left alone when it is
-/// already there as it should be, so a player starting beside another never
-/// reads a half-written file.
+/// Write the script into `dir` and return its path.
 pub fn install(dir: &Path) -> io::Result<PathBuf> {
-    let path = dir.join("player-controls.lua");
-    if !std::fs::read(&path).is_ok_and(|current| current == SCRIPT.as_bytes()) {
-        std::fs::write(&path, SCRIPT)?;
-    }
-    Ok(path)
+    super::install_script(dir, "player-controls.lua", SCRIPT)
 }
 
 /// The mpv arguments that load the controls. `titles` are the queued
