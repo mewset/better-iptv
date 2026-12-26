@@ -16,6 +16,7 @@ A simple overview of new features and improvements.
 ### Fixes
 
 - Fixed a bug where your login could be visible when a stream failed to start
+- Fixed a bug where nothing would play on some older Linux versions, e.g. Ubuntu 22.04 and Debian 12
 
 ## Version 3.6.0 (December 25, 2026)
 

@@ -26,6 +26,8 @@ This file is a developer-changelog, aimed towards development changes.
 
 ### Fixed
 
+- **Playback starts with mpv 0.34, 0.35 and 0.37** (Ubuntu 22.04, Debian 12, Ubuntu 24.04) - mpv exits at once on an option it cannot read. `--profile=high-quality` is unknown to 0.34 and 0.35, so nothing played there; it is now passed by its older name `gpu-hq`, which newer versions map to the same profile. `--deinterlace=auto` is unknown to 0.37 and older, and is saved by any save in Settings; it is now `--include=memory://deinterlace=auto`, as mpv skips a config line it cannot read. On those versions Auto therefore means no deinterlacing
+  - The app's arguments, both scripts included, were run in mpv 0.34.1, 0.35.1, 0.37.0, 0.40.0 and 0.42.0 without a window; the resulting settings are unchanged in 0.40 and 0.42. Choosing `gpu-next` on Ubuntu 22.04 still fails, as its mpv has no such output
 - **mpv's output no longer shows the stream's address** - mpv inherited the app's stdout and stderr, so "Failed to open http://.../live/USER/PASS/1.m3u8" reached the terminal without passing `mask_credentials`. `spawn_child` in `playback/mpv.rs` now pipes both and passes the lines on with every address cut down to its server (`utils::only_servers`): a login can sit anywhere in an M3U address, and the address a provider redirects to carries a token of its own. The log file never had these lines. The address is still an argument to mpv, so other programs on the computer can read it in the process list
 - **A connect timeout reads "Could not connect"** - `http::download_error` tested `is_timeout` before `is_connect`, and reqwest marks a connect timeout as both, so it was reported as "stopped sending data". Applies to playlist and guide downloads too
 
