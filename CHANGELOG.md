@@ -23,6 +23,7 @@ This file is a developer-changelog, aimed towards development changes.
 
 ### Fixed
 
+- **mpv's output no longer shows the stream's address** - mpv inherited the app's stdout and stderr, so "Failed to open http://.../live/USER/PASS/1.m3u8" reached the terminal without passing `mask_credentials`. `spawn_child` in `playback/mpv.rs` now pipes both and passes the lines on with every address cut down to its server (`utils::only_servers`): a login can sit anywhere in an M3U address, and the address a provider redirects to carries a token of its own. The log file never had these lines. The address is still an argument to mpv, so other programs on the computer can read it in the process list
 - **A connect timeout reads "Could not connect"** - `http::download_error` tested `is_timeout` before `is_connect`, and reqwest marks a connect timeout as both, so it was reported as "stopped sending data". Applies to playlist and guide downloads too
 
 ## [3.6.0] - 2026-12-25
