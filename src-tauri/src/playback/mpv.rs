@@ -246,9 +246,10 @@ impl MpvPlayer {
             }
         }
 
-        // The high-quality profile only sets scaling options, which the software output ignores
+        // mpv's high-quality profile, which only sets scaling options: the software output ignores
+        // them. By its older name, as mpv 0.35 and older know no other and would not start.
         if options.video_output != Some("x11") {
-            cmd.arg("--profile=high-quality");
+            cmd.arg("--profile=gpu-hq");
         }
 
         // Deinterlacing
@@ -260,8 +261,10 @@ impl MpvPlayer {
                 "no" => {
                     cmd.arg("--deinterlace=no");
                 }
+                // mpv 0.37 and older have no "auto", and do not start with an option they
+                // cannot read. In a config, here one given in place, they skip it.
                 _ => {
-                    cmd.arg("--deinterlace=auto");
+                    cmd.arg("--include=memory://deinterlace=auto");
                 }
             }
         }
@@ -1015,6 +1018,25 @@ mod tests {
             .collect()
     }
 
+    /// Ubuntu 22.04 (0.34), Debian 12 (0.35) and Ubuntu 24.04 (0.37) ship an
+    /// mpv that exits at once on `--profile=high-quality` or `--deinterlace=auto`.
+    #[test]
+    fn older_mpv_can_read_the_arguments() {
+        for (setting, arg) in [
+            ("auto", "--include=memory://deinterlace=auto"),
+            ("yes", "--deinterlace=yes"),
+            ("no", "--deinterlace=no"),
+        ] {
+            let args = args_of(&MpvPlaybackOptions {
+                deinterlace: Some(setting),
+                ..bare_options()
+            });
+            assert!(args.contains(&arg.to_string()), "{args:?}");
+            assert!(!args.contains(&"--deinterlace=auto".to_string()));
+            assert!(!args.contains(&"--profile=high-quality".to_string()));
+        }
+    }
+
     #[test]
     fn mpv_never_resumes_on_its_own() {
         // A position the viewer's mpv.conf saved (save-position-on-quit) made
@@ -1034,7 +1056,7 @@ mod tests {
 
     #[test]
     fn auto_video_output_leaves_the_choice_to_mpv() {
-        let expected = vec!["--profile=high-quality".to_string()];
+        let expected = vec!["--profile=gpu-hq".to_string()];
         assert_eq!(vo_args(None), expected);
         assert_eq!(vo_args(Some("auto")), expected);
     }
@@ -1043,12 +1065,9 @@ mod tests {
     fn a_chosen_video_output_is_passed_on() {
         assert_eq!(
             vo_args(Some("gpu-next")),
-            vec!["--vo=gpu-next", "--profile=high-quality"]
+            vec!["--vo=gpu-next", "--profile=gpu-hq"]
         );
-        assert_eq!(
-            vo_args(Some("gpu")),
-            vec!["--vo=gpu", "--profile=high-quality"]
-        );
+        assert_eq!(vo_args(Some("gpu")), vec!["--vo=gpu", "--profile=gpu-hq"]);
         assert_eq!(vo_args(Some("x11")), vec!["--vo=x11"]);
     }
 
