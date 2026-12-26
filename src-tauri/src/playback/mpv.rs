@@ -1,12 +1,13 @@
 use anyhow::{Context, Result};
 use log::{debug, info, warn};
 use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use wait_timeout::ChildExt;
 
-use crate::utils::mask_credentials;
+use crate::utils::{mask_credentials, only_servers};
 
 /// Allowed URL schemes for stream playback: the protocols streams are served
 /// over, each with its TLS form where it has one, plus SRT
@@ -522,14 +523,31 @@ impl MpvPlayer {
     }
 }
 
-/// Spawn mpv, with an error that tells a missing mpv apart.
+/// Spawn mpv, with an error that tells a missing mpv apart. What mpv prints
+/// goes through the app: its errors name the stream's address, login included.
 fn spawn_child(cmd: &mut Command) -> Result<Child> {
-    cmd.spawn().map_err(|e| match e.kind() {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             anyhow::anyhow!("mpv could not be started because it was not found. Is mpv installed?")
         }
         _ => anyhow::Error::new(e).context("mpv could not be started"),
-    })
+    })?;
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || relay_output(out, std::io::stdout()));
+    }
+    if let Some(err) = child.stderr.take() {
+        std::thread::spawn(move || relay_output(err, std::io::stderr()));
+    }
+    Ok(child)
+}
+
+/// Pass mpv's lines on without the addresses in them. Reads until mpv closes
+/// its end, also when nothing can be written: a full pipe would stop mpv.
+fn relay_output(from: impl Read, mut to: impl Write) {
+    for line in BufReader::new(from).split(b'\n').map_while(Result::ok) {
+        let _ = writeln!(to, "{}", only_servers(&String::from_utf8_lossy(&line)));
+    }
 }
 
 /// Kill an mpv process and reap it, waiting at most a few seconds.
@@ -617,6 +635,19 @@ mod tests {
         find_mpv_macos(path.map(OsStr::new), |p| {
             files.iter().any(|f| p == std::path::Path::new(f))
         })
+    }
+
+    #[test]
+    fn what_mpv_prints_is_passed_on_without_the_login() {
+        let mut shown = Vec::new();
+        relay_output(
+            &b"[curl] error\nFailed to open http://h.tv/live/me/secret/1.m3u8.\n\xff last"[..],
+            &mut shown,
+        );
+        assert_eq!(
+            String::from_utf8(shown).unwrap(),
+            "[curl] error\nFailed to open http://h.tv/…\n\u{fffd} last\n"
+        );
     }
 
     #[test]

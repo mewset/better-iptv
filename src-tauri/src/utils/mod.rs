@@ -36,6 +36,10 @@ lazy_static! {
 
     // Userinfo in the authority: scheme://USER:PASS@host or scheme://USER@host
     static ref USERINFO_RE: Regex = Regex::new(r"(://)[^/@\s:]+(:[^/@\s]*)?@").unwrap();
+
+    // Any web address, split into scheme, userinfo, server and the rest
+    static ref ADDRESS_RE: Regex =
+        Regex::new(r#"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^/?\#\s'"]*@)?([^/?\#\s'"]*)[^\s'"]*"#).unwrap();
 }
 
 /// Mask credentials in URLs for safe logging
@@ -66,9 +70,52 @@ pub fn mask_credentials(url: &str) -> String {
     masked.into_owned()
 }
 
+/// Cut every web address in a text down to its server.
+///
+/// For text the app did not write, such as mpv's output: a login can sit
+/// anywhere in an M3U address, and the address a provider redirects to
+/// carries a token of its own, so there is no pattern to mask by.
+pub fn only_servers(text: &str) -> String {
+    ADDRESS_RE.replace_all(text, "${1}${2}/…").into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_servers_drops_everything_after_the_server() {
+        for (line, shown) in [
+            (
+                "Failed to open http://h.tv:7070/live/me@mail.com/secret/15659.m3u8.",
+                "Failed to open http://h.tv:7070/…",
+            ),
+            // No /live/ in front, as in many M3U files
+            (
+                "Failed to open http://h.tv/me/secret/1.ts",
+                "Failed to open http://h.tv/…",
+            ),
+            // Where a provider redirects to
+            (
+                "Failed to open http://1.2.3.4:80/play/hls/eyJpdiI6==/c.m3u8?lvtoken=eyJ&r=1.",
+                "Failed to open http://1.2.3.4:80/…",
+            ),
+            (
+                "open 'https://me@mail.com:secret@h.tv?token=x' failed",
+                "open 'https://h.tv/…' failed",
+            ),
+            (
+                "http://a.tv/secret -> rtsp://b.tv/secret now",
+                "http://a.tv/… -> rtsp://b.tv/… now",
+            ),
+            (
+                "[curl] error: Failure when receiving data from the peer",
+                "[curl] error: Failure when receiving data from the peer",
+            ),
+        ] {
+            assert_eq!(only_servers(line), shown);
+        }
+    }
 
     #[test]
     fn test_mask_credentials_query_params() {
