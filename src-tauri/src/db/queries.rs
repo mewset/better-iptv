@@ -232,21 +232,22 @@ pub fn get_channel_epg_keys(conn: &Connection, playlist_id: i64) -> Result<Vec<(
     .collect()
 }
 
-/// The vod and series rows of a playlist, with only the columns the Home
-/// rows and pick use. Order is irrelevant: the lowest id wins a shared title.
-pub fn get_library_channels(conn: &Connection, playlist_id: i64) -> Result<Vec<LibraryChannel>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, content_type FROM channels \
-         WHERE playlist_id = ?1 AND content_type IN ('vod', 'series')",
-    )?;
-    let rows = stmt.query_map(params![playlist_id], |row| {
-        Ok(LibraryChannel {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            content_type: row.get(2)?,
-        })
-    })?;
-    rows.collect()
+/// Id and name of every channel of one content type, read in table order:
+/// following a wider index visits the rows out of order, which costs a large
+/// library several times as long.
+pub fn get_channel_names(
+    conn: &Connection,
+    playlist_id: i64,
+    content_type: &str,
+) -> Result<Vec<(i64, String)>> {
+    conn.prepare_cached(
+        "SELECT id, name FROM channels
+         WHERE playlist_id = ?1 AND content_type = ?2 ORDER BY id",
+    )?
+    .query_map(params![playlist_id, content_type], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?
+    .collect()
 }
 
 pub fn get_channel_by_id(conn: &Connection, id: i64) -> Result<Option<Channel>> {
@@ -473,6 +474,34 @@ pub fn get_tmdb_row(conn: &Connection, key: &TmdbKey) -> Result<Option<TmdbRow>>
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query_map(params![key.title, key.year, key.content_type], map_tmdb_row)?;
     rows.next().transpose()
+}
+
+/// Rating, vote count and release year of every matched title of a content
+/// type, by cache key. The `+` keeps SQLite off the content type index: most
+/// rows qualify, and reading them in index order is slower than the table.
+pub fn get_tmdb_ratings(
+    conn: &Connection,
+    content_type: &str,
+) -> Result<Vec<(TmdbKey, TmdbRating)>> {
+    conn.prepare_cached(
+        "SELECT normalized_title, year, content_type, rating, vote_count, release_year
+         FROM tmdb_metadata WHERE +content_type = ?1 AND tmdb_id IS NOT NULL",
+    )?
+    .query_map(params![content_type], |row| {
+        Ok((
+            TmdbKey {
+                title: row.get(0)?,
+                year: row.get(1)?,
+                content_type: row.get(2)?,
+            },
+            TmdbRating {
+                rating: row.get(3)?,
+                vote_count: row.get(4)?,
+                release_year: row.get(5)?,
+            },
+        ))
+    })?
+    .collect()
 }
 
 pub fn get_tmdb_episodes(
@@ -758,22 +787,13 @@ mod tests {
             };
             ids.insert(name, create_channel(&conn, &ch).unwrap());
         }
-        let mut got = get_library_channels(&conn, p1).unwrap();
-        got.sort_by_key(|c| c.id);
         assert_eq!(
-            got,
-            vec![
-                LibraryChannel {
-                    id: ids["Movie B"],
-                    name: "Movie B".into(),
-                    content_type: "vod".into()
-                },
-                LibraryChannel {
-                    id: ids["Series C"],
-                    name: "Series C".into(),
-                    content_type: "series".into()
-                },
-            ]
+            get_channel_names(&conn, p1, "vod").unwrap(),
+            vec![(ids["Movie B"], "Movie B".to_string())]
+        );
+        assert_eq!(
+            get_channel_names(&conn, p1, "series").unwrap(),
+            vec![(ids["Series C"], "Series C".to_string())]
         );
     }
 

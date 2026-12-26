@@ -3,7 +3,8 @@
 
 use crate::commands::with_db;
 use crate::db::models::{
-    Channel, ChannelSummary, LibraryChannel, TmdbEpisodeRow, TmdbHomeCandidate, TmdbKey, TmdbRow,
+    Channel, ChannelSummary, LibraryChannel, TmdbEpisodeRow, TmdbHomeCandidate, TmdbKey,
+    TmdbRating, TmdbRow,
 };
 use crate::db::{mutations, queries};
 use crate::error::AppError;
@@ -13,6 +14,7 @@ use crate::tmdb::keys::{
     handle_unauthorized, read_key_settings, read_language, resolve_key, TMDB_BACKGROUND_ENRICH_KEY,
 };
 use crate::tmdb::session::BackgroundProgress;
+use crate::tmdb::title_keys::TitleKeys;
 use crate::tmdb::types::Details;
 use crate::tmdb::{Kind, TmdbClient, TmdbError};
 use crate::tmdb_domain::{
@@ -136,6 +138,43 @@ pub fn attach_pick_channel(
     Some(pick)
 }
 
+/// The movies or series of a profile, each with its title's cache key.
+fn library_channels(
+    conn: &Connection,
+    keys: &TitleKeys,
+    playlist_id: i64,
+    content_type: &str,
+) -> Result<Vec<LibraryChannel>, AppError> {
+    let Some(kind) = Kind::from_content_type(content_type) else {
+        return Ok(Vec::new());
+    };
+    let rows = queries::get_channel_names(conn, playlist_id, content_type)?;
+    let year = Utc::now().year();
+    Ok(keys.resolve(kind, year, &rows, |name| {
+        Some(cache_key_in_year(name, content_type, year)?.0)
+    }))
+}
+
+/// What Home and the banners are chosen from: the profile's channels of the
+/// given content types and TMDB's filtered titles by cache key.
+fn home_library(
+    conn: &Connection,
+    keys: &TitleKeys,
+    playlist_id: i64,
+    content_types: &[&str],
+    today: NaiveDate,
+) -> Result<(Vec<LibraryChannel>, HashMap<TmdbKey, TmdbHomeCandidate>), AppError> {
+    let candidates = queries::get_tmdb_home_candidates(conn, today.year() - HOME_YEARS_BACK)?
+        .into_iter()
+        .map(|c| (c.key.clone(), c))
+        .collect();
+    let mut channels = Vec::new();
+    for content_type in content_types {
+        channels.extend(library_channels(conn, keys, playlist_id, content_type)?);
+    }
+    Ok((channels, candidates))
+}
+
 /// The pure half of `get_home_rows`: the profile's channels joined to the
 /// filtered cache by cache key, one channel per title (lowest id wins, so
 /// the same film in two categories is one slide), then the day's plan.
@@ -144,31 +183,16 @@ pub fn build_home_rows(
     channels: &[LibraryChannel],
     candidates: &HashMap<TmdbKey, TmdbHomeCandidate>,
 ) -> Vec<HomeRow> {
-    let mut chosen: HashMap<&TmdbKey, i64> = HashMap::new();
-    for channel in channels {
-        let id = channel.id;
-        let Some((key, _, _)) = cache_key_for_parts(&channel.name, &channel.content_type) else {
-            continue;
-        };
-        let Some(cand) = candidates.get(&key) else {
-            continue;
-        };
-        let slot = chosen.entry(&cand.key).or_insert(id);
-        if id < *slot {
-            *slot = id;
-        }
-    }
-    let mut by_id: HashMap<i64, &TmdbHomeCandidate> = HashMap::new();
-    let mut inputs: Vec<HomeInput> = Vec::with_capacity(chosen.len());
-    for (key, id) in chosen {
-        let cand = &candidates[key];
-        by_id.insert(id, cand);
-        inputs.push(HomeInput {
-            channel_id: id,
-            content_type: key.content_type.clone(),
-            genre_ids: cand.genre_ids.clone(),
-        });
-    }
+    let titles = library_titles(channels, candidates);
+    let inputs: Vec<HomeInput> = titles
+        .iter()
+        .map(|(id, c)| HomeInput {
+            channel_id: *id,
+            content_type: c.key.content_type.clone(),
+            genre_ids: c.genre_ids.clone(),
+        })
+        .collect();
+    let by_id: HashMap<i64, &TmdbHomeCandidate> = titles.into_iter().collect();
     plan_home(date, &inputs)
         .into_iter()
         .map(|row| HomeRow {
@@ -201,17 +225,11 @@ fn library_titles<'a>(
 ) -> Vec<(i64, &'a TmdbHomeCandidate)> {
     let mut chosen: HashMap<&TmdbKey, i64> = HashMap::new();
     for channel in channels {
-        let id = channel.id;
-        let Some((key, _, _)) = cache_key_for_parts(&channel.name, &channel.content_type) else {
+        let Some(cand) = candidates.get(&channel.key) else {
             continue;
         };
-        let Some(cand) = candidates.get(&key) else {
-            continue;
-        };
-        let slot = chosen.entry(&cand.key).or_insert(id);
-        if id < *slot {
-            *slot = id;
-        }
+        let slot = chosen.entry(&cand.key).or_insert(channel.id);
+        *slot = channel.id.min(*slot);
     }
     chosen
         .into_iter()
@@ -391,23 +409,15 @@ pub async fn get_featured_titles(
         )));
     }
     let today = Local::now().date_naive();
-    let (enabled, channels, candidates) = with_db(&state.pool, move |conn| {
+    let (tmdb, section) = (state.tmdb.clone(), content_type.clone());
+    let (channels, candidates) = with_db(&state.pool, move |conn| {
         if !read_key_settings(conn)?.enabled {
-            return Ok((false, Vec::new(), HashMap::new()));
+            return Ok((Vec::new(), HashMap::new()));
         }
-        let candidates: HashMap<TmdbKey, TmdbHomeCandidate> =
-            queries::get_tmdb_home_candidates(conn, today.year() - HOME_YEARS_BACK)?
-                .into_iter()
-                .map(|c| (c.key.clone(), c))
-                .collect();
-        Ok((
-            true,
-            queries::get_library_channels(conn, playlist_id)?,
-            candidates,
-        ))
+        home_library(conn, &tmdb.title_keys, playlist_id, &[&section], today)
     })
     .await?;
-    if !enabled || candidates.is_empty() {
+    if candidates.is_empty() {
         return Ok(Vec::new());
     }
     let trending = trending_for_today(&state, &today.format("%Y-%m-%d").to_string()).await?;
@@ -429,24 +439,16 @@ pub async fn get_home_pick(
     state: State<'_, AppState>,
 ) -> Result<Option<HomePick>, AppError> {
     let today = Local::now().date_naive();
-    let (allowed, channels, candidates) = with_db(&state.pool, move |conn| {
+    let tmdb = state.tmdb.clone();
+    let (channels, candidates) = with_db(&state.pool, move |conn| {
         if !background_scan_allowed(conn)? {
-            return Ok((false, Vec::new(), HashMap::new()));
+            return Ok((Vec::new(), HashMap::new()));
         }
-        let min_year = today.year() - HOME_YEARS_BACK;
-        let candidates: HashMap<TmdbKey, TmdbHomeCandidate> =
-            queries::get_tmdb_home_candidates(conn, min_year)?
-                .into_iter()
-                .map(|c| (c.key.clone(), c))
-                .collect();
-        Ok((
-            true,
-            queries::get_library_channels(conn, playlist_id)?,
-            candidates,
-        ))
+        let types = ["vod", "series"];
+        home_library(conn, &tmdb.title_keys, playlist_id, &types, today)
     })
     .await?;
-    if !allowed || candidates.is_empty() {
+    if candidates.is_empty() {
         return Ok(None);
     }
     let trending = trending_for_today(&state, &today.format("%Y-%m-%d").to_string()).await?;
@@ -469,18 +471,15 @@ pub async fn get_home_rows(
     playlist_id: i64,
     state: State<'_, AppState>,
 ) -> Result<Vec<HomeRow>, AppError> {
+    let tmdb = state.tmdb.clone();
     with_db(&state.pool, move |conn| {
         if !background_scan_allowed(conn)? {
             return Ok(Vec::new());
         }
         let today = Local::now().date_naive();
-        let min_year = today.year() - HOME_YEARS_BACK;
-        let candidates: HashMap<TmdbKey, TmdbHomeCandidate> =
-            queries::get_tmdb_home_candidates(conn, min_year)?
-                .into_iter()
-                .map(|c| (c.key.clone(), c))
-                .collect();
-        let channels = queries::get_library_channels(conn, playlist_id)?;
+        let types = ["vod", "series"];
+        let (channels, candidates) =
+            home_library(conn, &tmdb.title_keys, playlist_id, &types, today)?;
         let rows = build_home_rows(today, &channels, &candidates);
         let ids: Vec<i64> = rows
             .iter()
@@ -494,14 +493,18 @@ pub async fn get_home_rows(
 
 /// Cache key, search query and TMDB kind for a channel; `None` for live TV.
 pub fn cache_key_for(channel: &Channel) -> Option<(TmdbKey, Normalized, Kind)> {
-    cache_key_for_parts(&channel.name, &channel.content_type)
+    cache_key_in_year(&channel.name, &channel.content_type, Utc::now().year())
 }
 
-/// `cache_key_for` from just the name and content type, for callers that
-/// hold a `LibraryChannel` instead of a full row.
-pub fn cache_key_for_parts(name: &str, content_type: &str) -> Option<(TmdbKey, Normalized, Kind)> {
+/// `cache_key_for` from just the name and content type, for the given
+/// current year.
+fn cache_key_in_year(
+    name: &str,
+    content_type: &str,
+    year: i32,
+) -> Option<(TmdbKey, Normalized, Kind)> {
     let kind = Kind::from_content_type(content_type)?;
-    let query = normalize_title(name, Utc::now().year());
+    let query = normalize_title(name, year);
     if query.title.is_empty() {
         return None;
     }
@@ -672,47 +675,44 @@ pub async fn get_title_ratings(
             "No ratings for content type {content_type}"
         )));
     }
+    let tmdb = state.tmdb.clone();
     with_db(&state.pool, move |conn| {
-        title_ratings(conn, playlist_id, &content_type)
+        title_ratings(conn, &tmdb.title_keys, playlist_id, &content_type)
     })
     .await
 }
 
 pub fn title_ratings(
     conn: &Connection,
+    keys: &TitleKeys,
     playlist_id: i64,
     content_type: &str,
 ) -> Result<HashMap<i64, TitleRating>, AppError> {
-    let mut out = HashMap::new();
     if !read_key_settings(conn)?.enabled {
-        return Ok(out);
+        return Ok(HashMap::new());
     }
-    let channels: Vec<Channel> = queries::get_channels(conn, Some(playlist_id))?
+    let ratings: HashMap<TmdbKey, TitleRating> = queries::get_tmdb_ratings(conn, content_type)?
         .into_iter()
-        .filter(|c| c.content_type == content_type)
+        .filter_map(|(key, row)| Some((key, title_rating(&row)?)))
         .collect();
-    for job in group_jobs(&channels) {
-        let Some(row) = queries::get_tmdb_row(conn, &job.key)? else {
-            continue;
-        };
-        if row.tmdb_id.is_none() {
-            continue;
-        }
-        let votes = row.vote_count.unwrap_or(0).max(0);
-        let rating = row.rating.filter(|r| votes > 0 && r.is_finite());
-        let facts = TitleRating {
-            rating,
-            votes: if rating.is_some() { votes } else { 0 },
-            year: row.release_year,
-        };
-        if facts.rating.is_none() && facts.year.is_none() {
-            continue;
-        }
-        for id in job.channel_ids {
-            out.insert(id, facts);
-        }
+    Ok(library_channels(conn, keys, playlist_id, content_type)?
+        .into_iter()
+        .filter_map(|c| Some((c.id, *ratings.get(&c.key)?)))
+        .collect())
+}
+
+/// `None` when the row has neither a voted rating nor a year to sort by.
+fn title_rating(row: &TmdbRating) -> Option<TitleRating> {
+    let votes = row.vote_count.unwrap_or(0).max(0);
+    let rating = row.rating.filter(|r| votes > 0 && r.is_finite());
+    if rating.is_none() && row.release_year.is_none() {
+        return None;
     }
-    Ok(out)
+    Some(TitleRating {
+        rating,
+        votes: if rating.is_some() { votes } else { 0 },
+        year: row.release_year,
+    })
 }
 
 /// The `tmdb_enabled` setting. Off means every command answers as if no
@@ -1196,12 +1196,13 @@ pub async fn delete_tmdb_cache(state: State<'_, AppState>) -> Result<usize, AppE
 mod tests {
     use super::*;
     use crate::db::models::{Channel, LibraryChannel, TmdbHomeCandidate, TmdbKey, TmdbRow};
+    use std::sync::Arc;
 
     fn library(id: i64, name: &str, content_type: &str) -> LibraryChannel {
+        let (key, _, _) = cache_key_in_year(name, content_type, 2026).unwrap();
         LibraryChannel {
             id,
-            name: name.into(),
-            content_type: content_type.into(),
+            key: Arc::new(key),
         }
     }
 
@@ -1304,7 +1305,7 @@ mod tests {
             .map(|(i, n)| library(i as i64 + 1, n, "vod"))
             .collect();
         // The same film again under another category. (Live rows never get
-        // here: get_library_channels leaves them out.)
+        // here: library_channels leaves them out.)
         channels.push(library(50, "Alpha", "vod"));
         let candidates: HashMap<TmdbKey, TmdbHomeCandidate> = names
             .iter()
@@ -1381,7 +1382,9 @@ mod tests {
         let pid = create_test_playlist(&conn, "P");
         create_test_channel(&conn, pid, "SVT1");
         create_test_channel(&conn, pid, "SVT2");
-        let channels = queries::get_library_channels(&conn, pid).unwrap();
+        let keys = TitleKeys::default();
+        let mut channels = library_channels(&conn, &keys, pid, "vod").unwrap();
+        channels.extend(library_channels(&conn, &keys, pid, "series").unwrap());
         assert!(channels.is_empty());
         let candidates: HashMap<TmdbKey, TmdbHomeCandidate> = [candidate("svt1", "vod", &[28])]
             .into_iter()
@@ -1390,25 +1393,6 @@ mod tests {
         let date = chrono::NaiveDate::from_ymd_opt(2026, 9, 26).unwrap();
         assert!(build_home_rows(date, &channels, &candidates).is_empty());
         assert!(build_home_pick(&[], &channels, &candidates).is_none());
-    }
-
-    #[test]
-    fn cache_key_for_parts_matches_cache_key_for() {
-        for (name, ct) in [
-            ("SE| Shutter.Island.2010.1080p", "vod"),
-            ("Fullt Hus", "series"),
-            ("SVT1", "live"),
-        ] {
-            let full = cache_key_for(&channel(1, name, ct));
-            let parts = cache_key_for_parts(name, ct);
-            assert_eq!(full.is_some(), parts.is_some(), "{name}");
-            if let (Some((k1, q1, kind1)), Some((k2, q2, kind2))) = (full, parts) {
-                assert_eq!(k1, k2);
-                assert_eq!(q1.title, q2.title);
-                assert_eq!(kind1, kind2);
-            }
-        }
-        assert!(cache_key_for_parts("SVT1", "live").is_none());
     }
 
     #[test]
@@ -1700,7 +1684,7 @@ mod tests {
         store(&unmatched, None, None, None, None);
         store(&series, Some(3), Some(7.0), Some(50), None);
 
-        let movies = title_ratings(&conn, pid, "vod").unwrap();
+        let movies = title_ratings(&conn, &TitleKeys::default(), pid, "vod").unwrap();
         let shutter = TitleRating {
             rating: Some(8.2),
             votes: 24000,
@@ -1718,7 +1702,7 @@ mod tests {
             }
         );
 
-        let shows = title_ratings(&conn, pid, "series").unwrap();
+        let shows = title_ratings(&conn, &TitleKeys::default(), pid, "series").unwrap();
         assert_eq!(shows.len(), 1);
         assert_eq!(shows[&series.id.unwrap()].votes, 50);
     }
@@ -1728,6 +1712,8 @@ mod tests {
         use crate::db::test_helpers::{create_test_playlist, setup_test_db};
         let conn = setup_test_db();
         let pid = create_test_playlist(&conn, "P");
-        assert!(title_ratings(&conn, pid, "vod").unwrap().is_empty());
+        assert!(title_ratings(&conn, &TitleKeys::default(), pid, "vod")
+            .unwrap()
+            .is_empty());
     }
 }

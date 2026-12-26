@@ -4,6 +4,7 @@
 pub mod enrich;
 pub mod keys;
 pub mod session;
+pub mod title_keys;
 pub mod types;
 
 use crate::http;

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Playlist {
@@ -44,13 +45,12 @@ pub struct Channel {
     pub rating: Option<f64>,
 }
 
-/// What the Home rows and pick read of a vod or series channel: the id,
-/// the title to match against the TMDB cache, and which kind it is.
+/// What the Home rows, the pick and the title sorts need of a vod or series
+/// channel: the id and the cache key its title is matched to TMDB by.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryChannel {
     pub id: i64,
-    pub name: String,
-    pub content_type: String,
+    pub key: Arc<TmdbKey>,
 }
 
 /// A channel as the frontend lists it: what cards, filters and the hero
@@ -132,6 +132,14 @@ pub struct TmdbKey {
     pub title: String,
     pub year: i32,
     pub content_type: String,
+}
+
+/// What the title sorts read of a matched `tmdb_metadata` row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TmdbRating {
+    pub rating: Option<f64>,
+    pub vote_count: Option<i64>,
+    pub release_year: Option<i32>,
 }
 
 /// One `tmdb_metadata` row. `tmdb_id == None` means "searched, no match".

@@ -3,6 +3,7 @@
 //! (visible rows first, the whole-library scan behind them).
 
 use crate::tmdb::enrich::EnrichJob;
+use crate::tmdb::title_keys::TitleKeys;
 use crate::tmdb_domain::ProgressThrottle;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -86,6 +87,8 @@ pub struct TmdbSession {
     /// Background-only permits; the worker takes one before it spawns a
     /// scan job and the job holds it until the search is written.
     bg_permits: Arc<Semaphore>,
+    /// The library's titles reduced to cache keys, made once per title.
+    pub title_keys: TitleKeys,
 }
 
 impl Default for TmdbSession {
@@ -111,6 +114,7 @@ impl Default for TmdbSession {
             bg_done: AtomicU64::new(0),
             bg_running: AtomicBool::new(false),
             bg_permits: Arc::new(Semaphore::new(BACKGROUND_MAX_IN_FLIGHT)),
+            title_keys: TitleKeys::default(),
         }
     }
 }
