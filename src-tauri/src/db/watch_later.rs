@@ -1,0 +1,451 @@
+//! Storage for the watch later list: the films and series a user saved, per
+//! profile (playlist). All SQL for the feature lives here.
+
+// Until the watch later commands use it.
+#![allow(dead_code)]
+
+use crate::db::models::TmdbKey;
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+use rusqlite::{params, Connection, OptionalExtension, Result, Row};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedState {
+    Waiting,
+    New,
+    Seen,
+}
+
+impl ToSql for SavedState {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+        Ok(match self {
+            SavedState::Waiting => "waiting",
+            SavedState::New => "new",
+            SavedState::Seen => "seen",
+        }
+        .into())
+    }
+}
+
+impl FromSql for SavedState {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "waiting" => Ok(SavedState::Waiting),
+            "new" => Ok(SavedState::New),
+            "seen" => Ok(SavedState::Seen),
+            other => Err(FromSqlError::Other(
+                format!("unknown watch later state: {other}").into(),
+            )),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SavedTitle {
+    pub id: i64,
+    pub playlist_id: i64,
+    pub content_type: String,
+    pub tmdb_id: Option<i64>,
+    pub lib_key: Option<TmdbKey>,
+    pub title: String,
+    pub original_title: Option<String>,
+    pub year: Option<i32>,
+    pub alt_titles: Vec<String>,
+    pub poster_path: Option<String>,
+    pub four_k: bool,
+    pub state: SavedState,
+    pub added_at: String,
+}
+
+/// In the order `map_row` reads them.
+const COLUMNS: &str = "id, playlist_id, content_type, tmdb_id, lib_title, lib_year, title, \
+    original_title, year, alt_titles, poster_path, four_k, state, added_at";
+
+fn map_row(row: &Row<'_>) -> Result<SavedTitle> {
+    let content_type: String = row.get(2)?;
+    let lib_title: Option<String> = row.get(4)?;
+    let lib_year: Option<i32> = row.get(5)?;
+    let alt_titles: String = row.get(9)?;
+    Ok(SavedTitle {
+        id: row.get(0)?,
+        playlist_id: row.get(1)?,
+        tmdb_id: row.get(3)?,
+        lib_key: lib_title.zip(lib_year).map(|(title, year)| TmdbKey {
+            title,
+            year,
+            content_type: content_type.clone(),
+        }),
+        content_type,
+        title: row.get(6)?,
+        original_title: row.get(7)?,
+        year: row.get(8)?,
+        alt_titles: serde_json::from_str(&alt_titles).unwrap_or_default(),
+        poster_path: row.get(10)?,
+        four_k: row.get(11)?,
+        state: row.get(12)?,
+        added_at: row.get(13)?,
+    })
+}
+
+fn to_json(titles: &[String]) -> Result<String> {
+    serde_json::to_string(titles).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+/// The playlist's saved titles, newest first.
+pub fn list(conn: &Connection, playlist_id: i64) -> Result<Vec<SavedTitle>> {
+    conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM watch_later WHERE playlist_id = ?1
+         ORDER BY added_at DESC, id DESC"
+    ))?
+    .query_map(params![playlist_id], map_row)?
+    .collect()
+}
+
+/// Returns the new row's id; `t.id` is ignored.
+pub fn insert(conn: &Connection, t: &SavedTitle) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO watch_later (playlist_id, content_type, tmdb_id, lib_title, lib_year, title,
+             original_title, year, alt_titles, poster_path, four_k, state, added_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            t.playlist_id,
+            t.content_type,
+            t.tmdb_id,
+            t.lib_key.as_ref().map(|k| &k.title),
+            t.lib_key.as_ref().map(|k| k.year),
+            t.title,
+            t.original_title,
+            t.year,
+            to_json(&t.alt_titles)?,
+            t.poster_path,
+            t.four_k,
+            t.state,
+            t.added_at,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Returns the removed row, `None` if there was none.
+pub fn delete(conn: &Connection, id: i64) -> Result<Option<SavedTitle>> {
+    conn.query_row(
+        &format!("DELETE FROM watch_later WHERE id = ?1 RETURNING {COLUMNS}"),
+        params![id],
+        map_row,
+    )
+    .optional()
+}
+
+pub fn set_four_k(conn: &Connection, id: i64, four_k: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE watch_later SET four_k = ?2 WHERE id = ?1",
+        params![id, four_k],
+    )?;
+    Ok(())
+}
+
+pub fn set_alt_titles(conn: &Connection, id: i64, titles: &[String]) -> Result<()> {
+    conn.execute(
+        "UPDATE watch_later SET alt_titles = ?2 WHERE id = ?1",
+        params![id, to_json(titles)?],
+    )?;
+    Ok(())
+}
+
+/// A title that was waiting is now in the library. One already `new` or `seen`
+/// keeps its state.
+pub fn mark_new(conn: &Connection, ids: &[i64]) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "UPDATE watch_later SET state = 'new' WHERE id = ?1 AND state = 'waiting'",
+    )?;
+    for id in ids {
+        stmt.execute(params![id])?;
+    }
+    Ok(())
+}
+
+pub fn mark_seen(conn: &Connection, playlist_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE watch_later SET state = 'seen' WHERE playlist_id = ?1 AND state = 'new'",
+        params![playlist_id],
+    )?;
+    Ok(())
+}
+
+/// The TMDB id of every matched title of a content type, by cache key. The `+`
+/// is there for the reason given at `queries::get_tmdb_ratings`.
+pub fn tmdb_ids(conn: &Connection, content_type: &str) -> Result<HashMap<TmdbKey, i64>> {
+    conn.prepare_cached(
+        "SELECT normalized_title, year, content_type, tmdb_id
+         FROM tmdb_metadata WHERE +content_type = ?1 AND tmdb_id IS NOT NULL",
+    )?
+    .query_map(params![content_type], |row| {
+        Ok((
+            TmdbKey {
+                title: row.get(0)?,
+                year: row.get(1)?,
+                content_type: row.get(2)?,
+            },
+            row.get(3)?,
+        ))
+    })?
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::models::TmdbKey;
+    use crate::db::mutations;
+    use crate::db::schema::init_schema;
+    use crate::db::test_helpers::{create_test_playlist, setup_test_db};
+    use rusqlite::Connection;
+
+    fn setup() -> (Connection, i64) {
+        let conn = setup_test_db();
+        let id = create_test_playlist(&conn, "Test");
+        (conn, id)
+    }
+
+    fn saved(playlist_id: i64, title: &str) -> SavedTitle {
+        SavedTitle {
+            id: 0,
+            playlist_id,
+            content_type: "vod".to_string(),
+            tmdb_id: None,
+            lib_key: None,
+            title: title.to_string(),
+            original_title: None,
+            year: None,
+            alt_titles: Vec::new(),
+            poster_path: None,
+            four_k: false,
+            state: SavedState::Waiting,
+            added_at: "2026-12-28T10:00:00Z".to_string(),
+        }
+    }
+
+    fn titles(conn: &Connection, playlist_id: i64) -> Vec<String> {
+        list(conn, playlist_id)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.title)
+            .collect()
+    }
+
+    /// Three saves in the states waiting, new and seen; returns their ids.
+    fn one_of_each(conn: &Connection, playlist_id: i64) -> Vec<i64> {
+        [SavedState::Waiting, SavedState::New, SavedState::Seen]
+            .into_iter()
+            .map(|state| {
+                let mut t = saved(playlist_id, "Title");
+                t.state = state;
+                insert(conn, &t).unwrap()
+            })
+            .collect()
+    }
+
+    /// States in the order the rows were inserted.
+    fn states(conn: &Connection, playlist_id: i64) -> Vec<SavedState> {
+        let mut rows = list(conn, playlist_id).unwrap();
+        rows.sort_by_key(|t| t.id);
+        rows.into_iter().map(|t| t.state).collect()
+    }
+
+    #[test]
+    fn every_field_round_trips() {
+        let (conn, playlist_id) = setup();
+        let mut t = SavedTitle {
+            id: 0,
+            playlist_id,
+            content_type: "series".to_string(),
+            tmdb_id: Some(1396),
+            lib_key: Some(TmdbKey {
+                title: "breaking bad".to_string(),
+                year: 2008,
+                content_type: "series".to_string(),
+            }),
+            title: "Breaking Bad".to_string(),
+            original_title: Some("Breaking Bad".to_string()),
+            year: Some(2008),
+            alt_titles: vec!["Totál szívás".to_string(), "A \"quoted\" one".to_string()],
+            poster_path: Some("/poster.jpg".to_string()),
+            four_k: true,
+            state: SavedState::New,
+            added_at: "2026-12-28T10:00:00Z".to_string(),
+        };
+        t.id = insert(&conn, &t).unwrap();
+        assert_eq!(list(&conn, playlist_id).unwrap(), [t]);
+    }
+
+    #[test]
+    fn a_title_without_the_optional_fields_round_trips() {
+        let (conn, playlist_id) = setup();
+        let mut t = saved(playlist_id, "Heat");
+        t.id = insert(&conn, &t).unwrap();
+        assert_eq!(list(&conn, playlist_id).unwrap(), [t]);
+    }
+
+    #[test]
+    fn the_newest_save_comes_first() {
+        let (conn, playlist_id) = setup();
+        for (title, added_at) in [
+            ("middle", "2026-12-27T10:00:00Z"),
+            ("oldest", "2026-12-26T10:00:00Z"),
+            ("newest", "2026-12-28T10:00:00Z"),
+            ("newest, saved later", "2026-12-28T10:00:00Z"),
+        ] {
+            let mut t = saved(playlist_id, title);
+            t.added_at = added_at.to_string();
+            insert(&conn, &t).unwrap();
+        }
+        assert_eq!(
+            titles(&conn, playlist_id),
+            ["newest, saved later", "newest", "middle", "oldest"]
+        );
+    }
+
+    #[test]
+    fn each_playlist_has_its_own_list() {
+        let (conn, first) = setup();
+        let second = create_test_playlist(&conn, "Second");
+        insert(&conn, &saved(first, "Heat")).unwrap();
+        assert!(titles(&conn, second).is_empty());
+    }
+
+    #[test]
+    fn delete_returns_what_was_removed() {
+        let (conn, playlist_id) = setup();
+        let mut t = saved(playlist_id, "Heat");
+        t.id = insert(&conn, &t).unwrap();
+        assert_eq!(delete(&conn, t.id).unwrap(), Some(t.clone()));
+        assert!(titles(&conn, playlist_id).is_empty());
+        assert_eq!(delete(&conn, t.id).unwrap(), None);
+    }
+
+    #[test]
+    fn four_k_and_alt_titles_are_set_on_one_row() {
+        let (conn, playlist_id) = setup();
+        let id = insert(&conn, &saved(playlist_id, "Heat")).unwrap();
+        insert(&conn, &saved(playlist_id, "Ronin")).unwrap();
+
+        set_four_k(&conn, id, true).unwrap();
+        set_alt_titles(&conn, id, &["Hetta".to_string()]).unwrap();
+
+        let rows = list(&conn, playlist_id).unwrap();
+        let (ronin, heat) = (&rows[0], &rows[1]);
+        assert!(heat.four_k && !ronin.four_k);
+        assert_eq!(heat.alt_titles, ["Hetta"]);
+        assert!(ronin.alt_titles.is_empty());
+
+        set_four_k(&conn, id, false).unwrap();
+        assert!(!list(&conn, playlist_id).unwrap()[1].four_k);
+    }
+
+    #[test]
+    fn mark_new_leaves_new_and_seen_alone() {
+        let (conn, playlist_id) = setup();
+        let ids = one_of_each(&conn, playlist_id);
+        mark_new(&conn, &ids).unwrap();
+        assert_eq!(
+            states(&conn, playlist_id),
+            [SavedState::New, SavedState::New, SavedState::Seen]
+        );
+    }
+
+    #[test]
+    fn mark_new_touches_only_the_given_rows() {
+        let (conn, playlist_id) = setup();
+        one_of_each(&conn, playlist_id);
+        mark_new(&conn, &[]).unwrap();
+        assert_eq!(states(&conn, playlist_id)[0], SavedState::Waiting);
+    }
+
+    #[test]
+    fn mark_seen_leaves_waiting_and_other_playlists_alone() {
+        let (conn, first) = setup();
+        let second = create_test_playlist(&conn, "Second");
+        one_of_each(&conn, first);
+        one_of_each(&conn, second);
+        mark_seen(&conn, first).unwrap();
+        assert_eq!(
+            states(&conn, first),
+            [SavedState::Waiting, SavedState::Seen, SavedState::Seen]
+        );
+        assert_eq!(states(&conn, second)[1], SavedState::New);
+    }
+
+    #[test]
+    fn deleting_the_playlist_empties_the_list() {
+        let (conn, playlist_id) = setup();
+        insert(&conn, &saved(playlist_id, "Heat")).unwrap();
+        mutations::delete_playlist(&conn, playlist_id).unwrap();
+        assert!(titles(&conn, playlist_id).is_empty());
+    }
+
+    #[test]
+    fn a_tmdb_id_is_saved_once_per_playlist() {
+        let (conn, first) = setup();
+        let second = create_test_playlist(&conn, "Second");
+        let mut t = saved(first, "Heat");
+        t.tmdb_id = Some(949);
+        insert(&conn, &t).unwrap();
+        assert!(insert(&conn, &t).is_err());
+
+        t.playlist_id = second;
+        insert(&conn, &t).unwrap();
+    }
+
+    #[test]
+    fn a_library_title_is_saved_once_per_playlist() {
+        let (conn, playlist_id) = setup();
+        let mut t = saved(playlist_id, "Heat");
+        t.lib_key = Some(TmdbKey {
+            title: "heat".to_string(),
+            year: 0,
+            content_type: "vod".to_string(),
+        });
+        insert(&conn, &t).unwrap();
+        assert!(insert(&conn, &t).is_err());
+    }
+
+    #[test]
+    fn only_movies_and_series_can_be_saved() {
+        let (conn, playlist_id) = setup();
+        let mut t = saved(playlist_id, "News");
+        t.content_type = "live".to_string();
+        assert!(insert(&conn, &t).is_err());
+    }
+
+    #[test]
+    fn initialising_again_keeps_the_rows() {
+        let (conn, playlist_id) = setup();
+        insert(&conn, &saved(playlist_id, "Heat")).unwrap();
+        init_schema(&conn).unwrap();
+        assert_eq!(titles(&conn, playlist_id), ["Heat"]);
+    }
+
+    #[test]
+    fn tmdb_ids_are_the_matched_rows_of_one_type() {
+        let (conn, _) = setup();
+        let key = |title: &str, content_type: &str| TmdbKey {
+            title: title.to_string(),
+            year: 0,
+            content_type: content_type.to_string(),
+        };
+        for (title, content_type, tmdb_id) in [
+            ("heat", "vod", Some(949)),
+            ("no match", "vod", None),
+            ("dark", "series", Some(70523)),
+        ] {
+            let k = key(title, content_type);
+            mutations::set_tmdb_manual(&conn, &k, tmdb_id, "2026-12-28T10:00:00Z").unwrap();
+        }
+        assert_eq!(
+            tmdb_ids(&conn, "vod").unwrap(),
+            HashMap::from([(key("heat", "vod"), 949)])
+        );
+    }
+}

@@ -17,6 +17,7 @@ mod tmdb;
 mod tmdb_domain;
 mod update_domain;
 mod utils;
+mod watch_later_domain;
 
 pub use error::{AppError, AppResult};
 

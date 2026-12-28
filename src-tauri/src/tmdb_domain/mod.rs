@@ -216,7 +216,7 @@ pub struct Candidate {
 pub const MATCH_THRESHOLD: f64 = 0.85;
 
 /// Lower-case, letters/digits/spaces only, single-spaced.
-fn fold(s: &str) -> String {
+pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut last_space = true;
     for ch in s.to_lowercase().chars() {

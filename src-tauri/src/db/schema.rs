@@ -279,6 +279,31 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )?;
 
+    // Saved titles (`db::watch_later`). Not tied to a channel row, so a save
+    // survives a playlist refresh and can name a title the library lacks.
+    // lib_title and lib_year are the cache key of the row it was saved from.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS watch_later (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+            content_type TEXT NOT NULL CHECK (content_type IN ('vod', 'series')),
+            tmdb_id INTEGER,
+            lib_title TEXT,
+            lib_year INTEGER,
+            title TEXT NOT NULL,
+            original_title TEXT,
+            year INTEGER,
+            alt_titles TEXT NOT NULL DEFAULT '[]',
+            poster_path TEXT,
+            four_k INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL CHECK (state IN ('waiting', 'new', 'seen')),
+            added_at TEXT NOT NULL,
+            UNIQUE (playlist_id, content_type, tmdb_id),
+            UNIQUE (playlist_id, content_type, lib_title, lib_year)
+        )",
+        [],
+    )?;
+
     if let Err(e) = migrate_m3u_series(conn) {
         log::error!("M3U series migration failed, will retry next start: {}", e);
     }
