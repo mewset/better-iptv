@@ -136,13 +136,15 @@ Click **Import playlist**. Live TV, movies and series come in together. Pick a c
 
 ### Search
 
-<img src="resources/screenshots/search.webp" alt="Search results mixing series and movies, each with its poster, year and rating" width="720"/>
+<img src="resources/screenshots/search.webp" alt="Search results with a movie from the library and, below it, movies that are not in the library" width="720"/>
 
 - Press `/` and type. Channels, movies and series in one search, split into Live TV, Movies and Series
 - Accents don't matter: "tele" finds "Télé"
 - Movies and series your provider doesn't have show up too, further down, so you can save them for later
 
 ### Watch later
+
+<img src="resources/screenshots/watch-later.webp" alt="Watch later list with titles ready to watch and, greyed out, titles that are not in the library" width="720"/>
 
 - Press the bookmark on a movie or series to save it. Every profile has its own list
 - Got a tip about something your provider doesn't have? Search for it and save it anyway. It waits in the list as **Not in library**, and you can play it from there once your playlist has it
