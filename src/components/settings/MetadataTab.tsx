@@ -138,8 +138,8 @@ export default function MetadataTab({
             </span>
           </label>
           <p className="text-xs text-text-faint">
-            Titles of your movies and series are sent to TMDB to look them up. Nothing else leaves
-            the app.
+            Titles of your movies and series, and what you type in the search box, are sent to TMDB
+            to look them up. Nothing else is sent there.
           </p>
 
           <div>
