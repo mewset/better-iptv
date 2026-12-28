@@ -63,8 +63,7 @@ let list: WatchLaterItem[];
 /** Answers that replace the defaults below, per command. */
 let overrides: Record<string, (args: Record<string, unknown>) => unknown>;
 
-const { load, toggleChannel, removeChannel, saveTitle, remove, markSeen } =
-  useWatchLaterStore.getInitialState();
+const { load, toggleChannel, saveTitle, remove, markSeen } = useWatchLaterStore.getInitialState();
 const state = () => useWatchLaterStore.getState();
 const toast = () => usePlayerStore.getState().toast;
 const calls = (cmd: string) =>
@@ -539,6 +538,16 @@ describe('removing a title', () => {
     expect(state().items).toEqual([]);
   });
 
+  it('changes nothing more, and shows no error, for a title that is already gone', async () => {
+    list = [item(1, 'Dune'), item(2, 'Heat')];
+    await load(1);
+    const [dune] = state().items;
+    await remove(dune);
+    await remove(dune);
+    expect(state().items.map((i) => i.title)).toEqual(['Heat']);
+    expect(toast()?.message).toBe('Removed Dune from Watch later');
+  });
+
   it('keeps the title and says so when it fails', async () => {
     list = [item(1, 'Dune')];
     await load(1);
@@ -658,18 +667,6 @@ describe('a bookmark while the list lags behind the library', () => {
     expect(saves()).toEqual([]);
   });
 
-  it('goes for the bookmark of a saved title’s card too', async () => {
-    overrides.get_watch_later = () => Promise.reject(new Error('locked'));
-    await reloadAfterPlaylistRefresh(1);
-    await removeChannel(arrival);
-    expect(toast()?.message).toBe(FAILED);
-    delete overrides.get_watch_later;
-    await removeChannel(arrival);
-    expect(removals()).toEqual([]);
-    await removeChannel(moved[1]);
-    expect(removals()).toEqual([{ id: 1 }]);
-  });
-
   it('decides again when the library changes during that read', async () => {
     const answers = holdLoads();
     void reloadAfterPlaylistRefresh(1);
@@ -703,7 +700,7 @@ describe('a bookmark while the list lags behind the library', () => {
   it('asks nothing extra once the list is read for the library', async () => {
     await reloadAfterPlaylistRefresh(1);
     const before = calls('get_watch_later').length;
-    await removeChannel(moved[1]);
+    await toggleChannel(moved[1]);
     expect(removals()).toEqual([{ id: 1 }]);
     // Only the read after the removal
     expect(calls('get_watch_later')).toHaveLength(before + 1);

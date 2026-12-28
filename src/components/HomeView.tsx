@@ -36,8 +36,8 @@ export interface HomeRailSpec {
 interface HomeViewProps {
   hero: HomeHeroItem[];
   rails: HomeRailSpec[];
-  /** Draws one poster of a row, with the grid's handlers and TMDB data. */
-  renderPoster: (channel: Channel, rail: HomeRailSpec) => ReactNode;
+  /** Draws the poster at `index` of a row, with the grid's handlers and TMDB data. */
+  renderPoster: (channel: Channel, rail: HomeRailSpec, index: number) => ReactNode;
   /** Draws one live channel card with its guide now/next. */
   renderLive: (channel: Channel) => ReactNode;
   onPlay: (channel: Channel) => void;
@@ -187,7 +187,9 @@ export function HomeView({
                   items={rail.items}
                   itemKey={(c) => c.id}
                   itemWidth={rail.kind === 'live' ? 300 : 180}
-                  renderItem={(c) => (rail.kind === 'live' ? renderLive(c) : renderPoster(c, rail))}
+                  renderItem={(c, i) =>
+                    rail.kind === 'live' ? renderLive(c) : renderPoster(c, rail, i)
+                  }
                 />
               </Fragment>
             );
