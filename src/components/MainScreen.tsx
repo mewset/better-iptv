@@ -513,6 +513,7 @@ export default function MainScreen() {
   const laterItems = useWatchLaterStore((s) => s.items);
   const laterByChannel = useWatchLaterStore((s) => s.byChannel);
   const laterRead = useWatchLaterStore((s) => s.loaded);
+  const laterFailed = useWatchLaterStore((s) => s.failed);
   const toggleWatchLater = useWatchLaterStore((s) => s.toggleChannel);
   const removeFromLater = useWatchLaterStore((s) => s.remove);
   const allChannels = usePlayerStore((s) => s.channels);
@@ -559,13 +560,15 @@ export default function MainScreen() {
   const laterStatus =
     loadStatus !== 'loaded'
       ? loadStatus
-      : !laterRead ||
-          (laterReady.length + laterWaiting.length === 0 &&
-            laterItems.some(
-              (i) => i.channel_ids.length > 0 && !i.channel_ids.some((id) => laterRows.has(id))
-            ))
-        ? 'loading'
-        : 'loaded';
+      : laterFailed
+        ? 'error'
+        : !laterRead ||
+            (laterReady.length + laterWaiting.length === 0 &&
+              laterItems.some(
+                (i) => i.channel_ids.length > 0 && !i.channel_ids.some((id) => laterRows.has(id))
+              ))
+          ? 'loading'
+          : 'loaded';
 
   const homeRails = useMemo((): HomeRailSpec[] => {
     if (!homeOn) return [];
@@ -818,6 +821,9 @@ export default function MainScreen() {
   useTmdbCards(visibleCardIds);
 
   const openDetail = useCallback((channel: Channel) => {
+    // Every way into a title comes through here, so Watch later knows which
+    // of its cards to return to
+    laterOpenedId.current = useWatchLaterStore.getState().byChannel.get(channel.id)?.id ?? null;
     setDetailChannel(channel);
     setDetailPlaylistId(usePlayerStore.getState().currentPlaylist?.id ?? null);
     setMatchOverride(null);
@@ -1201,15 +1207,9 @@ export default function MainScreen() {
     laterScrollTop.current = 0;
   }, [contentTypeFilter, currentPlaylistId]);
 
-  // The same handlers for every card, so a poster renders only when its own
-  // title changes; the channel says which saved title a card shows.
-  const openLaterTitle = useCallback(
-    (channel: Channel) => {
-      laterOpenedId.current = useWatchLaterStore.getState().byChannel.get(channel.id)?.id ?? null;
-      handleOpenTitle(channel);
-    },
-    [handleOpenTitle]
-  );
+  // The bookmark on a card that stands for a saved title (the page, Home's
+  // row): it removes that title, whichever version of it the card opens. One
+  // handler for every card, so a poster renders only when its title changes.
   const removeLaterTitle = useCallback(
     (channel: Channel) => {
       const item = useWatchLaterStore.getState().byChannel.get(channel.id);
@@ -1430,15 +1430,15 @@ export default function MainScreen() {
           <HomeView
             hero={homeHero}
             rails={homeRails}
-            renderPoster={(channel) => (
+            renderPoster={(channel, rail) => (
               <PosterCard
                 channel={channel}
                 onOpen={handleOpenTitle}
                 onPlay={handlePlayChannel}
                 tmdb={tmdbCards.get(channel.id) ?? homeRowCards.get(channel.id)}
                 onToggleFavorite={toggleChannelFavorite}
-                savedForLater={savedForLaterIds.has(channel.id)}
-                onToggleWatchLater={toggleWatchLater}
+                savedForLater={rail.key === 'later' || savedForLaterIds.has(channel.id)}
+                onToggleWatchLater={rail.key === 'later' ? removeLaterTitle : toggleWatchLater}
                 // Home leaves blocked titles out altogether
                 isBlocked={false}
                 parentalVisibility={parentalVisibility}
@@ -1472,7 +1472,7 @@ export default function MainScreen() {
                 <PosterCard
                   channel={channel}
                   title={item.title}
-                  onOpen={openLaterTitle}
+                  onOpen={handleOpenTitle}
                   onPlay={handlePlayChannel}
                   tmdb={tmdbCards.get(channel.id)}
                   isNew={item.state === 'new'}
@@ -1482,7 +1482,7 @@ export default function MainScreen() {
                   parentalVisibility={parentalVisibility}
                 />
               )}
-              onOpenReady={openLaterTitle}
+              onOpenReady={handleOpenTitle}
               onOpenMissing={openMissing}
               onRemove={removeFromLater}
               onSearch={() => searchInputRef.current?.focus()}
@@ -1494,6 +1494,11 @@ export default function MainScreen() {
             <div className="flex-1 overflow-y-auto px-10 pb-32 pt-6">
               {laterStatus === 'loading' ? (
                 <ChannelGridPlaceholder kind={kind} columns={columns} rows={windowRows} />
+              ) : loadStatus === 'loaded' ? (
+                <ChannelLoadError
+                  message="Couldn't load Watch later."
+                  onRetry={() => void reloadWatchLater()}
+                />
               ) : (
                 <ChannelLoadError onRetry={retryChannels} />
               )}

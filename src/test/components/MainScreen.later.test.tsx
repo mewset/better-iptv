@@ -52,6 +52,8 @@ const library = [
 /** What the backend has saved; the commands below change it. */
 let list: WatchLaterItem[] = [];
 let homeOpen = false;
+/** Commands that fail. */
+let failing = new Set<string>();
 
 const mockedInvoke = vi.mocked(invoke);
 const calls = (cmd: string) => mockedInvoke.mock.calls.filter(([c]) => c === cmd);
@@ -59,9 +61,14 @@ const calls = (cmd: string) => mockedInvoke.mock.calls.filter(([c]) => c === cmd
 function setupInvoke() {
   mockedInvoke.mockReset();
   mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+    if (failing.has(cmd)) throw new Error('locked');
     switch (cmd) {
       case 'get_watch_later':
-        return list.map((i) => ({ ...i }));
+        return list
+          .filter((i) => i.playlist_id === (args as { playlistId: number }).playlistId)
+          .map((i) => ({ ...i }));
+      case 'get_local_series_info':
+        return { info: { name: 'Dark' }, seasons: [], episodes: {} };
       case 'remove_from_watch_later':
         list = list.filter((i) => i.id !== (args as { id: number }).id);
         return null;
@@ -122,6 +129,7 @@ describe('MainScreen: Watch later', () => {
   beforeEach(() => {
     globalThis.Element.prototype.scrollIntoView = vi.fn();
     homeOpen = false;
+    failing = new Set();
     list = [
       savedItem(1, 'Arrival', { channel_ids: [10, 11] }),
       savedItem(2, 'Heat', { state: 'new' }),
@@ -205,6 +213,18 @@ describe('MainScreen: Watch later', () => {
     expect(screen.getByTestId('channel-load-error')).toBeInTheDocument();
   });
 
+  it('says that the list could not be read, and reads it again', async () => {
+    failing.add('get_watch_later');
+    await renderSettled(<MainScreen />);
+    expect(screen.queryByTestId('channel-grid-placeholder')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load Watch later.");
+
+    failing.clear();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(titlesIn(await ready())).toEqual(['Heat', 'Arrival']);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('does not call a title missing whose rows are not loaded yet', async () => {
     list = [savedItem(9, 'Interstellar')];
     await renderSettled(<MainScreen />);
@@ -245,6 +265,23 @@ describe('MainScreen: Watch later', () => {
     expect(screen.getByRole('region', { name: 'Watch later' }).scrollTop).toBe(400);
   });
 
+  it.each([
+    ['has no episode to play', false],
+    ['could not be fetched', true],
+  ])('returns to a series whose Play opened its page because it %s', async (_, fails) => {
+    list.push(savedItem(3, 'Dark', { content_type: 'series' }));
+    if (fails) failing.add('get_local_series_info');
+    await renderSettled(<MainScreen />);
+    // Another title was opened before it
+    fireEvent.click(within(await ready()).getAllByRole('article')[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Dark' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^(Back|Go back)$/ }));
+    expect(await ready()).toHaveFocus();
+    expect(await ready()).toHaveAttribute('aria-activedescendant', 'grid-cell-3');
+  });
+
   it('takes a title off the list from its card and keeps the focus there', async () => {
     await renderSettled(<MainScreen />);
     await ready();
@@ -265,12 +302,38 @@ describe('MainScreen: Watch later', () => {
     await screen.findByText(/1 result for/);
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
     await ready();
+    fireEvent.click(rail().getByRole('button', { name: 'Settings' }));
+    await screen.findByRole('heading', { level: 1, name: 'General' });
+    // Its settings must be read before it lets go without a question
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^save changes$/i })).not.toBeDisabled()
+    );
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(within(await ready()).getByText('New')).toBeInTheDocument();
     expect(calls('mark_watch_later_seen')).toHaveLength(0);
 
     await goTo('Movies');
     expect(calls('mark_watch_later_seen')).toHaveLength(1);
     await goTo('Watch later');
     expect(within(await ready()).queryByText('New')).toBeNull();
+  });
+
+  it('shows the list of the profile that is switched to', async () => {
+    list.push(savedItem(7, 'Alien', { playlist_id: 2, channel_ids: [70] }));
+    await renderSettled(<MainScreen />);
+    const region = screen.getByRole('region', { name: 'Watch later' });
+    region.scrollTop = 400;
+    fireEvent.scroll(region);
+
+    await act(async () => {
+      usePlayerStore.getState().setCurrentPlaylist({ ...home, id: 2, name: 'Cabin' });
+      usePlayerStore.getState().setChannels([channel(70, 'Alien')]);
+    });
+    expect(titlesIn(await ready())).toEqual(['Alien']);
+    expect(screen.queryByRole('grid', { name: 'Not in library' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Watch later' }).scrollTop).toBe(0);
+    // The section was not left
+    expect(calls('mark_watch_later_seen')).toHaveLength(0);
   });
 
   describe('with parental controls', () => {
@@ -294,6 +357,18 @@ describe('MainScreen: Watch later', () => {
       const grid = await ready();
       expect(titlesIn(grid)).toEqual(['Heat', 'Arrival']);
       expect(within(grid).getByText('4K')).toBeInTheDocument();
+    });
+
+    it('has a lit bookmark for the title even when another version opens', async () => {
+      list = [savedItem(1, 'Arrival', { channel_ids: [10, 11], four_k: true })];
+      block('hide', [11]);
+      await renderSettled(<MainScreen />);
+      fireEvent.click(
+        within(await ready()).getByRole('button', { name: 'Remove Arrival from Watch later' })
+      );
+      await settle();
+      expect(calls('remove_from_watch_later').map(([, args]) => args)).toEqual([{ id: 1 }]);
+      expect(calls('save_channel_for_later')).toHaveLength(0);
     });
 
     it('locks it like Movies does otherwise', async () => {
@@ -362,6 +437,26 @@ describe('MainScreen: Watch later', () => {
       expect(within(row).getAllByRole('article')).toHaveLength(2);
       expect(within(row).queryByText('Shrek 5')).toBeNull();
       expect(regions()).toEqual(['On now', 'Watch later', 'Your favourites']);
+    });
+
+    it('has a lit bookmark in its row even when another version opens', async () => {
+      list = [savedItem(1, 'Arrival', { channel_ids: [10, 11], four_k: true })];
+      usePlayerStore
+        .getState()
+        .setChannels(library.map((c) => (c.id === 10 ? { ...c, is_favorite: true } : c)));
+      usePlayerStore.setState({ parentalEnabled: true, blockedChannelIds: new Set([11]) });
+      await renderSettled(<MainScreen />);
+      // The same card in another row is about its version: 4K was the choice
+      const favourites = await screen.findByRole('region', { name: 'Your favourites' });
+      expect(
+        within(favourites).getByRole('button', { name: 'Add Arrival to Watch later' })
+      ).toBeInTheDocument();
+
+      const row = screen.getByRole('region', { name: 'Watch later' });
+      fireEvent.click(within(row).getByRole('button', { name: 'Remove Arrival from Watch later' }));
+      await settle();
+      expect(calls('remove_from_watch_later').map(([, args]) => args)).toEqual([{ id: 1 }]);
+      expect(calls('save_channel_for_later')).toHaveLength(0);
     });
 
     it('has no row when nothing on the list can be played', async () => {

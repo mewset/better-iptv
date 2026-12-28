@@ -173,8 +173,41 @@ describe('loading the list', () => {
     await load(1);
     overrides.get_watch_later = () => Promise.reject(new Error('locked'));
     await load(1);
+    expect(state()).toMatchObject({ loaded: true, failed: false });
     expect(state().items).toHaveLength(1);
     expect(toast()).toBeNull();
+  });
+
+  it('says that the first read failed, until a new one is asked for', async () => {
+    overrides.get_watch_later = () => Promise.reject(new Error('locked'));
+    await load(1);
+    expect(state()).toMatchObject({ loaded: false, failed: true });
+
+    const answers = holdLoads();
+    const again = load(1);
+    expect(state()).toMatchObject({ loaded: false, failed: false });
+    answers[0]([item(1, 'Dune')]);
+    await again;
+    expect(state()).toMatchObject({ loaded: true, failed: false });
+  });
+
+  it('keeps a failed read to the profile it was for', async () => {
+    overrides.get_watch_later = () => Promise.reject(new Error('locked'));
+    await load(1);
+    holdLoads();
+    void load(2);
+    expect(state()).toMatchObject({ playlistId: 2, loaded: false, failed: false });
+  });
+
+  it('ignores the failure of a read that is no longer the latest', async () => {
+    let fail: (err: Error) => void = () => {};
+    overrides.get_watch_later = () => new Promise((_, reject) => (fail = reject));
+    const first = load(1);
+    holdLoads();
+    void load(2);
+    fail(new Error('locked'));
+    await first;
+    expect(state()).toMatchObject({ playlistId: 2, failed: false });
   });
 });
 

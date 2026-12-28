@@ -103,6 +103,8 @@ describe('the list against the library', () => {
   it('lights the versions of the kind that opens', () => {
     const items = [item(1, [3, 5, 7, 9], { four_k: true })];
     expect([...savedVersionIds(items, rowsOf(items))].sort()).toEqual([3, 9]);
+    const plain = [item(1, [3, 5, 7, 9])];
+    expect([...savedVersionIds(plain, rowsOf(plain))].sort()).toEqual([5, 7]);
   });
 
   it('lists new titles first, otherwise in the order they were saved', () => {

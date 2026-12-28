@@ -53,7 +53,10 @@ export function savedRows(
 const versionsOf = (item: WatchLaterItem, rows: ReadonlyMap<number, Channel>): Channel[] =>
   item.channel_ids.flatMap((id) => rows.get(id) ?? []);
 
-/** The channels whose bookmark is lit (`isSavedVersion`). */
+/**
+ * The channels whose bookmark is lit: `isSavedVersion` for the whole list,
+ * with the kind that opens settled once per title.
+ */
 export function savedVersionIds(
   items: WatchLaterItem[],
   rows: ReadonlyMap<number, Channel>
@@ -61,7 +64,10 @@ export function savedVersionIds(
   const ids = new Set<number>();
   for (const item of items) {
     const versions = versionsOf(item, rows);
-    for (const c of versions) if (isSavedVersion(item, c, versions)) ids.add(c.id);
+    const opens = pickVersion(item, versions);
+    if (!opens) continue;
+    const fourK = isFourK(opens);
+    for (const c of versions) if (isFourK(c) === fourK) ids.add(c.id);
   }
   return ids;
 }

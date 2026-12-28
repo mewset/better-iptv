@@ -25,6 +25,8 @@ interface WatchLaterState {
   byChannel: Map<number, WatchLaterItem>;
   /** Whether `items` is the profile's list, not the empty one before its first answer. */
   loaded: boolean;
+  /** Whether reading the profile's list failed while there is none to show. */
+  failed: boolean;
   /**
    * Reads the profile's list, and tells which titles arrived in the library
    * since the last read of the same profile. Never rejects.
@@ -53,6 +55,7 @@ const NOTHING_LOADED = {
   items: [] as WatchLaterItem[],
   byChannel: new Map<number, WatchLaterItem>(),
   loaded: false,
+  failed: false,
 };
 
 /**
@@ -64,7 +67,7 @@ let latestRequest = 0;
 function withItems(items: WatchLaterItem[]) {
   const byChannel = new Map<number, WatchLaterItem>();
   for (const item of items) for (const id of item.channel_ids) byChannel.set(id, item);
-  return { items, byChannel, loaded: true };
+  return { items, byChannel, loaded: true, failed: false };
 }
 
 /** The profile on screen; the list may still be on its way to it after a switch. */
@@ -177,6 +180,7 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
       set({ playlistId, ...NOTHING_LOADED });
       dropNoticeOfOthers(playlistId);
     }
+    if (get().failed) set({ failed: false });
     if (playlistId === null) return;
     let items: WatchLaterItem[];
     try {
@@ -184,6 +188,8 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
       items = Array.isArray(answer) ? answer : [];
     } catch (err) {
       logger.warn('Could not load Watch later:', err);
+      // A list already read is still the best answer there is
+      if (request === latestRequest && !get().loaded) set({ failed: true });
       return;
     }
     if (request !== latestRequest) return;
