@@ -7,7 +7,7 @@ import { useEpgStore } from '../../stores/epg-store';
 import { useWatchLaterStore } from '../../stores/watch-later-store';
 import type { TmdbDetails, WatchLaterItem } from '../../lib/tauri';
 import type { Channel, Playlist } from '../../types';
-import { inView, layOutCards } from '../layout';
+import { inView, layOutCards, showOnly } from '../layout';
 import { renderSettled, settle } from '../renderSettled';
 import { savedItem, waitingItem } from '../watchLaterFixtures';
 
@@ -437,6 +437,33 @@ describe('MainScreen: Watch later', () => {
         expect(activeCard(await missing())).toBe('grid-cell-5');
         expect(region().scrollTop).toBe(450);
       });
+
+      it('does not scroll for a card that has moved and is in view', async () => {
+        await renderSettled(<MainScreen />);
+        await missing();
+        scrollTo(300);
+        await open('Dune: Part Three');
+        // The one before it leaves the list
+        list = list.filter((i) => i.id !== 5);
+        await act(() => useWatchLaterStore.getState().load(1));
+        vi.mocked(globalThis.Element.prototype.scrollIntoView).mockClear();
+        await back();
+        expect(activeCard(await missing())).toBe('grid-cell-6');
+        expect(inView(card(6))).toBe(true);
+        expect(region().scrollTop).toBe(300);
+        expect(globalThis.Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+      });
+
+      it('brings a card into view that a shorter window has left outside', async () => {
+        await renderSettled(<MainScreen />);
+        await missing();
+        scrollTo(300);
+        await open('Dune: Part Three');
+        showOnly(300);
+        await back();
+        expect(activeCard(await missing())).toBe('grid-cell-6');
+        expect(inView(card(6))).toBe(true);
+      });
     });
 
     it('is not touched by the late details of the page before it', async () => {
@@ -556,6 +583,25 @@ describe('MainScreen: Watch later', () => {
       fireEvent.click(bookmark()!);
       await settle();
       expect(calls('remove_from_watch_later')[0][1]).toEqual({ id: 1 });
+    });
+
+    it('leaves another saved film alone while Watch later is still read', async () => {
+      list = [savedItem(1, 'Moonfall', { channel_ids: [60] })];
+      usePlayerStore.getState().setChannels([channel(10, 'Arrival'), channel(60, 'Moonfall')]);
+      await openArrival();
+      expect(bookmark()).toHaveAccessibleName('Add to Watch later');
+      failing.add('get_watch_later');
+      list = [savedItem(1, 'Moonfall', { channel_ids: [61] })];
+      await act(async () => {
+        usePlayerStore.getState().setChannels([channel(60, 'Arrival'), channel(61, 'Moonfall')]);
+        usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 }));
+        await useWatchLaterStore.getState().load(1);
+      });
+      failing.clear();
+      fireEvent.click(bookmark()!);
+      await settle();
+      expect(calls('remove_from_watch_later')).toHaveLength(0);
+      expect(calls('save_channel_for_later')[0][1]).toEqual({ channelId: 60, fourK: false });
     });
 
     it('leads back to the film under its new id', async () => {

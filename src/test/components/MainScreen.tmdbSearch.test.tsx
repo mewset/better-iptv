@@ -8,7 +8,7 @@ import { useWatchLaterStore } from '../../stores/watch-later-store';
 import type { TitleHit, WatchLaterItem } from '../../lib/tauri';
 import type { Channel, Playlist } from '../../types';
 import { reloadAfterPlaylistRefresh } from '../../lib/afterPlaylistRefresh';
-import { inView, layOutCards } from '../layout';
+import { inView, layOutCards, showOnly } from '../layout';
 import { renderSettled } from '../renderSettled';
 import { savedItem, titleHit, waitingItem } from '../watchLaterFixtures';
 
@@ -353,6 +353,35 @@ describe('MainScreen: TMDB titles in the search', () => {
     expect(titles).toHaveFocus();
     // Without the ring: the mouse pressed the button
     expect(titles).toHaveAttribute('aria-activedescendant', 'tmdb-cell-500');
+  });
+
+  it('gives the library’s results the focus when TMDB fails again', async () => {
+    fails = true;
+    await search('shrek');
+    const again = screen.getByRole('button', { name: 'Try again' });
+    again.focus();
+    key('Enter');
+    fireEvent.click(again);
+    expect(document.activeElement).toContainElement(section());
+    await answer();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(libraryGrid()).toHaveFocus();
+    expect(marked()).toBe('Shrek');
+    key('ArrowRight');
+    expect(marked()).toBe('Shrek 2');
+  });
+
+  it('gives them the focus too when TMDB fails after a page was closed', async () => {
+    await search('shrek');
+    fireEvent.click(within(section()!).getAllByRole('article')[0]);
+    await wait(0);
+    fails = true;
+    await act(() => reloadAfterPlaylistRefresh(1));
+    key('Escape');
+    expect(section()).toHaveAttribute('aria-busy', 'true');
+    await answer();
+    expect(libraryGrid()).toHaveFocus();
+    expect(marked()).toBe('Shrek');
   });
 
   it('waits for the typing itself to rest, also where the library is searched later', async () => {
@@ -744,18 +773,21 @@ describe('MainScreen: TMDB titles in the search', () => {
       await search('shrek');
       fireEvent.click(within(section()!).getAllByRole('article')[0]);
       await wait(0);
-      // First of eight, where it was the third card before
+      // Far down, where it was the third card before
       refreshed = [
-        channel(9, 'Shrek 5'),
         ...library,
-        ...Array.from({ length: 5 }, (_, i) => channel(60 + i, `Shrek special ${i}`)),
+        ...Array.from({ length: 40 }, (_, i) => channel(60 + i, `Shrek special ${i}`)),
+        channel(9, 'Shrek 5'),
+        ...Array.from({ length: 20 }, (_, i) => channel(160 + i, `Shrek extra ${i}`)),
       ];
       movies = [titleHit(500, 'Shrek 5', { channel_ids: [9] })];
       await act(() => reloadAfterPlaylistRefresh(1));
       await wait(600);
       key('Escape');
       expect(marked()).toBe('Shrek 5');
-      expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'auto' });
+      expect(scrollToIndex).toHaveBeenCalledOnce();
+      expect(scrollToIndex).toHaveBeenCalledWith(expect.any(Number), { align: 'auto' });
+      expect(scrollToIndex.mock.calls[0][0]).toBeGreaterThan(0);
     });
 
     it('brings a missing title into view that more results pushed down', async () => {
@@ -785,13 +817,16 @@ describe('MainScreen: TMDB titles in the search', () => {
       ]);
     });
 
-    it('scrolls nowhere for a card that has not moved', async () => {
+    it('scrolls nowhere for a card that has not moved, cut off or not', async () => {
       await search('shrek');
+      // Its lower half is below the edge
+      showOnly(750);
       vi.mocked(globalThis.Element.prototype.scrollIntoView).mockClear();
       fireEvent.click(within(section()!).getAllByRole('article')[0]);
       await wait(0);
       key('Escape');
       expect(marked()).toBe('Shrek 5');
+      expect(inView(document.getElementById('tmdb-cell-500')!)).toBe(false);
       expect(scrollToIndex).not.toHaveBeenCalled();
       expect(globalThis.Element.prototype.scrollIntoView).not.toHaveBeenCalled();
     });

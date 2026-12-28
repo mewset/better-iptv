@@ -163,6 +163,19 @@ const isMissing = (title: Channel | MissingTitle): title is MissingTitle => 'tmd
 /** Where on screen a card's cell is; null when it is not there. */
 const topOf = (cellId: string): number | null =>
   document.getElementById(cellId)?.getBoundingClientRect().top ?? null;
+/** The list a card's cell scrolls in. */
+const scrollerOf = (cell: globalThis.Element) => cell.closest('[role="region"]');
+/** How much of a card's cell can be seen: in its list, and above the dock. */
+const seenOf = (cell: globalThis.Element): 'whole' | 'part' | 'none' => {
+  const list = scrollerOf(cell)?.getBoundingClientRect();
+  if (!list) return 'none';
+  const dock = document.getElementById('now-playing')?.getBoundingClientRect();
+  const end = Math.min(list.bottom, dock?.top ?? Infinity);
+  const { top, bottom } = cell.getBoundingClientRect();
+  // Offsets are rounded: a pixel is no difference
+  if (top >= list.top - 1 && bottom <= end + 1) return 'whole';
+  return bottom > list.top + 1 && top < end - 1 ? 'part' : 'none';
+};
 
 /** The saved title a page stands for, as the list has it now. */
 const savedItemOf = (title: Channel | MissingTitle): WatchLaterItem | undefined => {
@@ -1302,15 +1315,19 @@ export default function MainScreen() {
   const focusOpened = (showRing: boolean) => {
     const opened = openedRef.current;
     const title = opened?.title ?? null;
-    // The lists come back scrolled as they were. That stands for a card that
-    // is where it was, cut off or not; one that has moved is brought into view.
-    const reveal = (cell: string, scroll?: () => void) => {
-      if (opened) {
-        const top = topOf(cell);
-        if (opened.top === null || (top !== null && Math.abs(top - opened.top) <= 1)) return;
-      }
+    // The lists come back scrolled as they were. That stands while the whole
+    // card shows, and for one that was cut off where it is when it was opened.
+    const reveal = (cellId: string, scroll?: () => void, top = opened?.top ?? null) => {
+      // Opened from something else than a card: nothing to return to
+      if (opened?.top === null) return;
+      const cell = document.getElementById(cellId);
+      const seen = cell ? seenOf(cell) : 'none';
+      if (seen === 'whole') return;
+      if (seen === 'part' && top !== null && Math.abs(topOf(cellId)! - top) <= 1) return;
       if (scroll) scroll();
-      else document.getElementById(cell)?.scrollIntoView({ block: 'nearest' });
+      else cell?.scrollIntoView({ block: 'nearest' });
+      // For StrictMode, which mounts the page once more and restores this
+      if (cell && laterRef.current) laterScrollTop.current = scrollerOf(cell)?.scrollTop ?? 0;
     };
     // By what it is: its id may be another title's since a refresh
     const row = title && !isMissing(title) ? currentRow(title, allChannels) : null;
@@ -1339,9 +1356,10 @@ export default function MainScreen() {
       focusHits(showRing, index);
       reveal(gridCellId({ id: shownHits[index].tmdb_id }, 'tmdb'));
     };
-    const toRow = (index: number) => {
+    const toRow = (index: number, cutOffHere = false) => {
+      const cellId = gridCellId(filteredChannels[index]);
       focusGrid(showRing, index);
-      reveal(gridCellId(filteredChannels[index]), () => scrollToCard(index));
+      reveal(cellId, () => scrollToCard(index), cutOffHere ? topOf(cellId) : undefined);
     };
     const missing = title && isMissing(title) ? title : null;
     const isTitle = (hit: TitleHit) => missing !== null && tmdbKey(hit) === tmdbKey(missing);
@@ -1359,14 +1377,16 @@ export default function MainScreen() {
       tmdbResultsRef.current?.focus({ preventScroll: true });
     } else if (shownHits.length > 0 && (!opened || missing || filteredChannels.length === 0)) {
       toHit(0);
-    } else {
-      focusGrid(showRing);
+    } else if (filteredChannels.length > 0) {
+      // No card to return to: the first one in view, where it is
+      toRow(Math.min(firstVisibleCard(), filteredChannels.length - 1), true);
     }
   };
-  // The results that were waited for take the focus over from their section
+  // What was waited for takes the focus over from its section; when TMDB did
+  // not answer the library's results do, or the arrows would do nothing
   useEffect(() => {
     const waiting = tmdbResultsRef.current;
-    if (tmdbSearch.status !== 'ok' || !waiting || document.activeElement !== waiting) return;
+    if (tmdbSearch.status === 'loading' || !waiting || document.activeElement !== waiting) return;
     focusOpened(lastInputRef.current === 'keyboard');
     // Only when the answer comes, with what is on screen then
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1459,13 +1479,7 @@ export default function MainScreen() {
   // The bookmark on a card that stands for a saved title (the page, Home's
   // row): it removes that title, whichever version of it the card opens. One
   // handler for every card, so a poster renders only when its title changes.
-  const removeLaterTitle = useCallback(
-    (channel: Channel) => {
-      const item = useWatchLaterStore.getState().byChannel.get(channel.id);
-      if (item) void removeFromLater(item);
-    },
-    [removeFromLater]
-  );
+  const removeLaterTitle = useWatchLaterStore((s) => s.removeChannel);
 
   // TMDB's titles below the search results. The backend keeps the ids of
   // saved titles current, so a corrected match shows here too.
