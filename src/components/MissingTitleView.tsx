@@ -3,6 +3,7 @@ import { Bookmark, RefreshCw } from 'lucide-react';
 import { getTmdbTitle, type TmdbDetails } from '../lib/tauri';
 import { detailMetaLine } from '../lib/tmdb';
 import { logger } from '../lib/logger';
+import { usePlayerStore } from '../stores/player-store';
 import { DetailHero, TrailerButton } from './DetailHero';
 
 interface MissingTitleViewProps {
@@ -53,6 +54,8 @@ export function MissingTitleView({ title, saved, onToggle, onBack }: MissingTitl
   useEffect(takeFocus, []);
 
   const name = details?.title || title.title;
+  // What was given, or answered, before TMDB was turned off can still hold pictures
+  const tmdbOff = usePlayerStore((s) => s.tmdbStatus?.enabled === false);
 
   return (
     <div
@@ -61,8 +64,8 @@ export function MissingTitleView({ title, saved, onToggle, onBack }: MissingTitl
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-bg pb-32 outline-none"
     >
       <DetailHero
-        backdrop={details?.backdrop_url || null}
-        poster={details?.poster_url || title.poster_url || null}
+        backdrop={(!tmdbOff && details?.backdrop_url) || null}
+        poster={(!tmdbOff && (details?.poster_url || title.poster_url)) || null}
         label={title.title}
         eyebrow={`${content_type === 'series' ? 'SERIES' : 'MOVIE'} · NOT IN LIBRARY`}
         muted

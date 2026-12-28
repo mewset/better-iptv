@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MissingTitleView } from '../../components/MissingTitleView';
-import type { TmdbDetails } from '../../lib/tauri';
+import type { TmdbDetails, TmdbStatus } from '../../lib/tauri';
+import { usePlayerStore } from '../../stores/player-store';
 import { renderSettled, settle } from '../renderSettled';
 
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => {}) }));
@@ -69,6 +70,17 @@ describe('MissingTitleView', () => {
   beforeEach(() => {
     vi.mocked(getTmdbTitle).mockReset().mockResolvedValue(details);
     vi.mocked(openUrl).mockClear();
+  });
+
+  it('loads no picture from TMDB once it is turned off', async () => {
+    const { container } = await renderSettled(<MissingTitleView {...props()} />);
+    const pictures = () => container.querySelectorAll('img[src*="image.tmdb.org"]').length;
+    expect(pictures()).toBeGreaterThan(0);
+    const before = usePlayerStore.getState().tmdbStatus;
+    act(() => usePlayerStore.setState({ tmdbStatus: { enabled: false } as TmdbStatus }));
+    expect(pictures()).toBe(0);
+    expect(container.innerHTML).not.toContain('image.tmdb.org');
+    act(() => usePlayerStore.setState({ tmdbStatus: before }));
   });
 
   it('shows what it was given until the details arrive', async () => {

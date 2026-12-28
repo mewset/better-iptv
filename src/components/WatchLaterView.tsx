@@ -48,10 +48,13 @@ type Part = 'ready' | 'waiting';
 /** One waiting title. Memoised, so its handlers are the same until the title changes. */
 const WaitingCard = memo(function WaitingCard({
   item,
+  tmdbOn,
   onOpen,
   onRemove,
 }: {
   item: WatchLaterItem;
+  /** Pictures come from TMDB, so none is loaded while it is off. */
+  tmdbOn: boolean;
   onOpen: (item: WatchLaterItem) => void;
   onRemove: (item: WatchLaterItem) => void;
 }) {
@@ -59,7 +62,7 @@ const WaitingCard = memo(function WaitingCard({
     <MissingPosterCard
       title={item.title}
       year={item.year}
-      posterUrl={item.poster_url}
+      posterUrl={tmdbOn ? item.poster_url : null}
       isSeries={item.content_type === 'series'}
       saved
       mode="list"
@@ -260,7 +263,12 @@ export function WatchLaterView({
             columns={grid.columns}
             nav={parts.waiting.nav}
             renderCard={(index) => (
-              <WaitingCard item={waiting[index]} onOpen={onOpenMissing} onRemove={onRemove} />
+              <WaitingCard
+                item={waiting[index]}
+                tmdbOn={findsMissing}
+                onOpen={onOpenMissing}
+                onRemove={onRemove}
+              />
             )}
           />
         </section>

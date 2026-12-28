@@ -51,6 +51,16 @@ describe('WatchLaterView', () => {
     expect(within(waitingGrid()).getAllByRole('gridcell')).toHaveLength(2);
   });
 
+  it('loads no picture from TMDB while it is off, also of a list read before', () => {
+    const poster_url = 'https://image.tmdb.org/t/p/w342/p.jpg';
+    const waiting = [waitingItem(4, 'Shrek 5', { poster_url })];
+    const { container, rerender } = render(<WatchLaterView {...props({ waiting })} />);
+    expect(container.querySelector(`img[src="${poster_url}"]`)).not.toBeNull();
+    rerender(<WatchLaterView {...props({ waiting, findsMissing: false })} />);
+    expect(container.querySelector('img[src*="image.tmdb.org"]')).toBeNull();
+    expect(within(waitingGrid()).getAllByRole('gridcell')).toHaveLength(1);
+  });
+
   it('leaves out a part without titles', () => {
     render(<WatchLaterView {...props({ waiting: [] })} />);
     expect(screen.queryByRole('heading', { name: 'Not in library' })).toBeNull();
