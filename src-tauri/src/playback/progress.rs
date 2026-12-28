@@ -13,7 +13,9 @@
 //! whether a title is watched, never which episode was played last.
 
 use super::ipc::Snapshot;
-use rusqlite::{params, Connection};
+use crate::db::watch_later::{remove_watched, SavedTitle};
+use crate::db::write_transaction;
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 /// Played this far through, a title counts as watched (end credits).
@@ -98,9 +100,74 @@ pub fn step(session: &mut Session, snap: Snapshot) -> Vec<Write> {
     writes
 }
 
+fn is_past_end(position: f64, duration: f64) -> bool {
+    duration > 0.0 && position >= duration * WATCHED_FRACTION
+}
+
+/// The film this write takes past `WATCHED_FRACTION`. Told by the position
+/// stored before it and not by the watched mark, so that a film watched again
+/// is finished again. Only a write past the end needs the stored one.
+fn film_finished_by(conn: &Connection, write: &Write) -> rusqlite::Result<Option<i64>> {
+    let (channel_id, episode_id, is_past) = match write {
+        Write::Progress {
+            channel_id,
+            episode_id,
+            position,
+            duration,
+        } => (*channel_id, episode_id, is_past_end(*position, *duration)),
+        Write::Watched {
+            channel_id,
+            episode_id,
+        } => (*channel_id, episode_id, true),
+    };
+    if !episode_id.is_empty() || !is_past {
+        return Ok(None);
+    }
+    let was_past = conn
+        .prepare_cached(
+            "SELECT position_secs, duration_secs FROM watch_progress
+             WHERE channel_id = ?1 AND episode_id = ''",
+        )?
+        .query_row([channel_id], |row| {
+            Ok(is_past_end(row.get(0)?, row.get(1)?))
+        })
+        .optional()?
+        .unwrap_or(false);
+    Ok((!was_past).then_some(channel_id))
+}
+
+/// Takes a film just watched off the watch later list. When that fails, only
+/// the list is left as it was: the title can be removed by hand, but where the
+/// film was left would be lost.
+fn leave_watch_later(
+    tx: &mut Transaction<'_>,
+    channel_id: i64,
+) -> rusqlite::Result<Option<SavedTitle>> {
+    let savepoint = tx.savepoint()?;
+    match remove_watched(&savepoint, channel_id) {
+        Ok(removed) => {
+            savepoint.commit()?;
+            Ok(removed)
+        }
+        Err(e) => {
+            log::warn!("Could not take a watched film off the watch later list: {e}");
+            savepoint.finish()?;
+            Ok(None)
+        }
+    }
+}
+
 /// Apply writes. Watched sticks: watching again from the start keeps the mark.
-pub fn apply(conn: &Connection, writes: &[Write], now: i64) -> rusqlite::Result<()> {
+/// Returns the film that left the watch later list because it was finished.
+pub fn apply(
+    conn: &Connection,
+    writes: &[Write],
+    now: i64,
+) -> rusqlite::Result<Option<SavedTitle>> {
+    let mut tx = write_transaction(conn)?;
+    let mut removed = None;
     for write in writes {
+        let finished = film_finished_by(&tx, write)?;
         match write {
             Write::Progress {
                 channel_id,
@@ -108,8 +175,8 @@ pub fn apply(conn: &Connection, writes: &[Write], now: i64) -> rusqlite::Result<
                 position,
                 duration,
             } => {
-                let watched = *position >= duration * WATCHED_FRACTION;
-                conn.execute(
+                let watched = is_past_end(*position, *duration);
+                tx.execute(
                     "INSERT INTO watch_progress
                         (channel_id, episode_id, position_secs, duration_secs, watched,
                          updated_at, played_at)
@@ -127,7 +194,7 @@ pub fn apply(conn: &Connection, writes: &[Write], now: i64) -> rusqlite::Result<
                 channel_id,
                 episode_id,
             } => {
-                conn.execute(
+                tx.execute(
                     "INSERT INTO watch_progress
                         (channel_id, episode_id, watched, updated_at, played_at)
                      VALUES (?1, ?2, 1, ?3, ?3)
@@ -138,21 +205,36 @@ pub fn apply(conn: &Connection, writes: &[Write], now: i64) -> rusqlite::Result<
                 )?;
             }
         }
+        if let Some(channel_id) = finished {
+            removed = leave_watch_later(&mut tx, channel_id)?;
+        }
     }
-    Ok(())
+    tx.commit()?;
+    Ok(removed)
 }
 
 /// Mark a title watched by hand, or forget it altogether (unwatched: no
-/// progress either). Leaves `played_at` alone.
+/// progress either). Leaves `played_at` alone. Returns the film that left the
+/// watch later list because it was not marked before.
 pub fn set_watched(
     conn: &Connection,
     channel_id: i64,
     episode_id: &str,
     watched: bool,
     now: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<Option<SavedTitle>> {
+    let mut tx = write_transaction(conn)?;
+    let mut removed = None;
     if watched {
-        conn.execute(
+        let was_watched = tx
+            .query_row(
+                "SELECT watched FROM watch_progress WHERE channel_id = ?1 AND episode_id = ?2",
+                params![channel_id, episode_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        tx.execute(
             "INSERT INTO watch_progress
                 (channel_id, episode_id, position_secs, duration_secs, watched, updated_at)
              VALUES (?1, ?2, 0, 0, 1, ?3)
@@ -160,13 +242,17 @@ pub fn set_watched(
                 watched = 1, updated_at = excluded.updated_at",
             params![channel_id, episode_id, now],
         )?;
+        if episode_id.is_empty() && !was_watched {
+            removed = leave_watch_later(&mut tx, channel_id)?;
+        }
     } else {
-        conn.execute(
+        tx.execute(
             "DELETE FROM watch_progress WHERE channel_id = ?1 AND episode_id = ?2",
             params![channel_id, episode_id],
         )?;
     }
-    Ok(())
+    tx.commit()?;
+    Ok(removed)
 }
 
 /// One title's progress, as the frontend gets it.
@@ -211,7 +297,13 @@ pub fn list(conn: &Connection, playlist_id: i64) -> rusqlite::Result<Vec<WatchPr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::test_helpers::{create_test_channel, create_test_playlist, setup_test_db};
+    use crate::commands::watch_later::{restore, save_channel};
+    use crate::db::models::TmdbRow;
+    use crate::db::mutations::upsert_tmdb_search;
+    use crate::db::test_helpers::{
+        create_test_channel, create_test_playlist, setup_test_db, tmdb_row,
+    };
+    use crate::db::watch_later;
 
     fn snap(position: f64, duration: Option<f64>, playlist_pos: usize) -> Snapshot {
         Snapshot {
@@ -411,5 +503,173 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM watch_progress", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    /// A profile with a film or series called `name`.
+    fn library(name: &str, content_type: &str) -> (Connection, i64, i64) {
+        let conn = setup_test_db();
+        let playlist_id = create_test_playlist(&conn, "One");
+        let id = add_title(&conn, playlist_id, name, content_type);
+        (conn, playlist_id, id)
+    }
+
+    fn add_title(conn: &Connection, playlist_id: i64, name: &str, content_type: &str) -> i64 {
+        let id = create_test_channel(conn, playlist_id, name);
+        conn.execute(
+            "UPDATE channels SET content_type = ?2 WHERE id = ?1",
+            params![id, content_type],
+        )
+        .unwrap();
+        id
+    }
+
+    /// Saves the title and returns it as stored.
+    fn save(conn: &Connection, playlist_id: i64, channel_id: i64) -> SavedTitle {
+        save_channel(conn, channel_id, false, "2026-12-28T10:00:00.000Z").unwrap();
+        let mut saved = watch_later::list(conn, playlist_id).unwrap();
+        assert_eq!(saved.len(), 1);
+        saved.remove(0)
+    }
+
+    fn is_saved(conn: &Connection, playlist_id: i64) -> bool {
+        !watch_later::list(conn, playlist_id).unwrap().is_empty()
+    }
+
+    /// Playback reaches `percent` of the film; returns what left the list.
+    fn play_to(conn: &Connection, channel_id: i64, percent: f64) -> Option<SavedTitle> {
+        let write = Write::Progress {
+            channel_id,
+            episode_id: String::new(),
+            position: percent * 60.0,
+            duration: 6000.0,
+        };
+        apply(conn, &[write], 100).unwrap()
+    }
+
+    #[test]
+    fn finishing_a_film_removes_it() {
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        let saved = save(&conn, p, film);
+        assert_eq!(play_to(&conn, film, 89.0), None);
+        assert!(is_saved(&conn, p));
+        assert_eq!(play_to(&conn, film, 90.0), Some(saved));
+        assert!(!is_saved(&conn, p));
+
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        let saved = save(&conn, p, film);
+        assert_eq!(
+            set_watched(&conn, film, "", true, 100).unwrap(),
+            Some(saved)
+        );
+        assert!(!is_saved(&conn, p));
+    }
+
+    #[test]
+    fn finishing_a_film_that_is_not_saved_removes_nothing() {
+        let (conn, p, heat) = library("Heat (1995)", "vod");
+        save(&conn, p, heat);
+        let ronin = add_title(&conn, p, "Ronin (1998)", "vod");
+        assert_eq!(play_to(&conn, ronin, 95.0), None);
+        let dune = add_title(&conn, p, "Dune (2021)", "vod");
+        assert_eq!(set_watched(&conn, dune, "", true, 100).unwrap(), None);
+        assert!(is_saved(&conn, p));
+    }
+
+    #[test]
+    fn finishing_another_version_removes_it_too() {
+        let (conn, p, hd) = library("Heat (1995) HD", "vod");
+        let uhd = add_title(&conn, p, "Heat (1995) 4K", "vod");
+        let saved = save(&conn, p, hd);
+        assert_eq!(play_to(&conn, uhd, 90.0), Some(saved));
+        assert!(!is_saved(&conn, p));
+    }
+
+    #[test]
+    fn restored_after_finishing_it_stays() {
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        save(&conn, p, film);
+        let removed = play_to(&conn, film, 95.0).unwrap();
+        restore(&conn, removed).unwrap();
+        assert_eq!(play_to(&conn, film, 96.0), None);
+        assert!(is_saved(&conn, p));
+    }
+
+    #[test]
+    fn a_watched_film_saved_again_leaves_when_it_is_finished_again() {
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        play_to(&conn, film, 97.0);
+        let saved = save(&conn, p, film);
+        assert_eq!(play_to(&conn, film, 5.0), None);
+        assert!(is_saved(&conn, p));
+        assert_eq!(play_to(&conn, film, 91.0), Some(saved));
+        assert!(!is_saved(&conn, p));
+    }
+
+    #[test]
+    fn a_film_only_marked_by_hand_was_never_played_to_its_end() {
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        set_watched(&conn, film, "", true, 100).unwrap();
+        let saved = save(&conn, p, film);
+        // Marked already: nothing changes, so nothing is finished
+        assert_eq!(set_watched(&conn, film, "", true, 200).unwrap(), None);
+        assert_eq!(play_to(&conn, film, 91.0), Some(saved));
+    }
+
+    #[test]
+    fn unmarking_a_film_leaves_the_list_alone() {
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        save(&conn, p, film);
+        assert_eq!(set_watched(&conn, film, "", false, 100).unwrap(), None);
+        assert!(is_saved(&conn, p));
+    }
+
+    #[test]
+    fn an_episode_never_removes_a_series() {
+        let (conn, p, series) = library("Dark", "series");
+        save(&conn, p, series);
+        let writes = [
+            Write::Watched {
+                channel_id: series,
+                episode_id: "e1".into(),
+            },
+            Write::Progress {
+                channel_id: series,
+                episode_id: "e2".into(),
+                position: 2300.0,
+                duration: 2400.0,
+            },
+        ];
+        assert_eq!(apply(&conn, &writes, 100).unwrap(), None);
+        assert_eq!(set_watched(&conn, series, "e3", true, 200).unwrap(), None);
+        assert_eq!(set_watched(&conn, series, "", true, 300).unwrap(), None);
+        assert!(is_saved(&conn, p));
+    }
+
+    #[test]
+    fn a_film_that_cannot_leave_the_list_is_still_watched() {
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        save(&conn, p, film);
+        conn.execute_batch(
+            "UPDATE watch_later SET title = 'Before';
+             CREATE TRIGGER refuse BEFORE DELETE ON watch_later
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+        // Matched since it was saved, so that settling has a change to undo
+        let key = watch_later::list(&conn, p).unwrap()[0].lib_key.clone();
+        let row = TmdbRow {
+            title: Some("After".into()),
+            ..tmdb_row(&key.unwrap(), Some(949), "2026-12-28T10:00:00Z")
+        };
+        upsert_tmdb_search(&conn, &row).unwrap();
+        let before = watch_later::list(&conn, p).unwrap();
+
+        let is_watched = || list(&conn, p).unwrap().iter().any(|r| r.watched);
+        assert_eq!(play_to(&conn, film, 95.0), None);
+        assert!(is_watched());
+        set_watched(&conn, film, "", false, 200).unwrap();
+        assert_eq!(set_watched(&conn, film, "", true, 300).unwrap(), None);
+        assert!(is_watched());
+        assert_eq!(watch_later::list(&conn, p).unwrap(), before);
     }
 }

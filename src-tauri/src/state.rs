@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use tauri::AppHandle;
 use tokio::sync::RwLock;
 
 /// Lightweight struct for tracking current channel (avoids cloning full Channel)
@@ -30,6 +31,10 @@ impl CurrentChannel {
 /// Global application state shared across all Tauri commands
 #[derive(Clone)]
 pub struct AppState {
+    /// For events from work that runs without a command, such as the progress
+    /// recorder.
+    pub app: AppHandle,
+
     /// Database connection pool
     pub pool: Pool<SqliteConnectionManager>,
 
@@ -80,11 +85,13 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(
+        app: AppHandle,
         pool: Pool<SqliteConnectionManager>,
         db_path: PathBuf,
         epg_cache_dir: PathBuf,
     ) -> Self {
         Self {
+            app,
             pool,
             current_channel: Arc::new(RwLock::new(None)),
             mpv_player: Arc::new(Mutex::new(crate::playback::mpv::MpvPlayer::new())),

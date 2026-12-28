@@ -1,9 +1,10 @@
 //! Storage for the watch later list: the films and series a user saved, per
 //! profile (playlist). All SQL for the feature lives here.
 
+use crate::commands::tmdb::cache_key_for;
 use crate::db::models::{TmdbKey, TmdbRow};
 use crate::db::queries;
-use crate::watch_later_domain::settled;
+use crate::watch_later_domain::{is_title, settled};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{params, Connection, OptionalExtension, Result, Row};
 use serde::{Deserialize, Serialize};
@@ -143,6 +144,29 @@ pub fn delete(conn: &Connection, id: i64) -> Result<Option<SavedTitle>> {
     Ok(removed)
 }
 
+/// Takes a watched film off its profile's list and returns it, as the film it
+/// stands for now; `None` for a film that is not saved, and for a series, which
+/// stays until the user removes it. Call it in a write transaction.
+pub fn remove_watched(conn: &Connection, channel_id: i64) -> Result<Option<SavedTitle>> {
+    let Some(channel) = queries::get_channel_by_id(conn, channel_id)? else {
+        return Ok(None);
+    };
+    if channel.content_type != "vod" {
+        return Ok(None);
+    }
+    let Some((key, _, _)) = cache_key_for(&channel) else {
+        return Ok(None);
+    };
+    let tmdb_id = queries::get_tmdb_row(conn, &key)?.and_then(|row| row.tmdb_id);
+    // The titles are settled, so this row's match is the only one that counts
+    let ids: HashMap<TmdbKey, i64> = tmdb_id.map(|id| (key.clone(), id)).into_iter().collect();
+    let titles = settle(conn, channel.playlist_id)?;
+    match titles.iter().find(|t| is_title(t, &key, &ids)) {
+        Some(t) => delete(conn, t.id),
+        None => Ok(None),
+    }
+}
+
 pub fn set_four_k(conn: &Connection, id: i64, four_k: bool) -> Result<()> {
     conn.execute(
         "UPDATE watch_later SET four_k = ?2 WHERE id = ?1",
@@ -269,7 +293,9 @@ mod tests {
     use crate::db::models::TmdbKey;
     use crate::db::mutations;
     use crate::db::schema::init_schema;
-    use crate::db::test_helpers::{create_test_playlist, setup_test_db, tmdb_row};
+    use crate::db::test_helpers::{
+        create_test_channel, create_test_playlist, setup_test_db, tmdb_row,
+    };
     use rusqlite::Connection;
 
     fn setup() -> (Connection, i64) {
@@ -630,5 +656,85 @@ mod tests {
         let writes = conn.total_changes();
         assert_eq!(settle(&conn, playlist_id).unwrap(), [t]);
         assert_eq!(conn.total_changes(), writes);
+    }
+
+    /// A library row of the type; returns its id.
+    fn channel(conn: &Connection, playlist_id: i64, name: &str, content_type: &str) -> i64 {
+        let id = create_test_channel(conn, playlist_id, name);
+        conn.execute(
+            "UPDATE channels SET content_type = ?2 WHERE id = ?1",
+            params![id, content_type],
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn a_watched_version_under_another_name_removes_its_film() {
+        let (conn, playlist_id) = setup();
+        let second = create_test_playlist(&conn, "Second");
+        for playlist_id in [playlist_id, second] {
+            let mut t = saved(playlist_id, "Heat");
+            t.tmdb_id = Some(949);
+            insert(&conn, &t).unwrap();
+        }
+        let hetta = channel(&conn, playlist_id, "Hetta", "vod");
+        assert_eq!(remove_watched(&conn, hetta).unwrap(), None, "unmatched");
+        match_row(&conn, "hetta", 949, "Heat");
+        let removed = remove_watched(&conn, hetta).unwrap().unwrap();
+        assert_eq!(
+            (removed.tmdb_id, removed.title.as_str()),
+            (Some(949), "Heat")
+        );
+        assert!(titles(&conn, playlist_id).is_empty());
+        assert_eq!(titles(&conn, second), ["Heat"], "another profile's list");
+    }
+
+    #[test]
+    fn a_watched_title_is_returned_as_the_film_it_is_matched_to_now() {
+        let (conn, playlist_id) = setup();
+        let heat = channel(&conn, playlist_id, "Heat", "vod");
+        let mut t = saved(playlist_id, "Wrong");
+        t.tmdb_id = Some(1);
+        t.lib_key = Some(key("heat"));
+        insert(&conn, &t).unwrap();
+        match_row(&conn, "heat", 949, "Heat");
+        let removed = remove_watched(&conn, heat).unwrap().unwrap();
+        assert_eq!(
+            (removed.tmdb_id, removed.title.as_str()),
+            (Some(949), "Heat")
+        );
+    }
+
+    #[test]
+    fn two_saves_that_proved_to_be_the_watched_film_both_leave() {
+        let (conn, playlist_id) = setup();
+        let heat = channel(&conn, playlist_id, "Heat", "vod");
+        let mut from_tmdb = saved(playlist_id, "Heat");
+        from_tmdb.tmdb_id = Some(949);
+        insert(&conn, &from_tmdb).unwrap();
+        let mut from_library = saved(playlist_id, "Heat");
+        from_library.lib_key = Some(key("heat"));
+        insert(&conn, &from_library).unwrap();
+        match_row(&conn, "heat", 949, "Heat");
+        let removed = remove_watched(&conn, heat).unwrap().unwrap();
+        assert_eq!(removed.lib_key, Some(key("heat")));
+        assert!(titles(&conn, playlist_id).is_empty());
+    }
+
+    #[test]
+    fn only_a_film_is_removed_as_watched() {
+        let (conn, playlist_id) = setup();
+        let dark = channel(&conn, playlist_id, "Dark", "series");
+        let mut t = saved(playlist_id, "Dark");
+        t.content_type = "series".to_string();
+        t.lib_key = Some(TmdbKey {
+            content_type: "series".to_string(),
+            ..key("dark")
+        });
+        insert(&conn, &t).unwrap();
+        assert_eq!(remove_watched(&conn, dark).unwrap(), None);
+        assert_eq!(remove_watched(&conn, dark + 1).unwrap(), None);
+        assert_eq!(titles(&conn, playlist_id), ["Dark"]);
     }
 }

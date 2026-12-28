@@ -2,6 +2,7 @@
 //! background task share (`playback::progress`).
 
 use crate::commands::with_db;
+use crate::db::watch_later::SavedTitle;
 use crate::error::AppError;
 use crate::playback::ipc;
 use crate::playback::progress::{self, Session, WatchProgress};
@@ -9,10 +10,14 @@ use crate::playback::ClearOnDrop;
 use crate::state::AppState;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use tauri::State;
+use tauri::{Emitter, State};
 
 /// How often the background task asks MPV where it is.
 pub const RECORD_EVERY: Duration = Duration::from_secs(5);
+
+/// Carries the `SavedTitle` that left the watch later list because playback
+/// finished it.
+pub const WATCHED_EVENT: &str = "watch-later-watched";
 
 /// The longest a save holds anything up. A player that is alive but does not
 /// answer must not hang Stop or the next start: on Windows a pipe read has no
@@ -48,12 +53,18 @@ fn record_blocking(state: &AppState) {
     if writes.is_empty() {
         return;
     }
-    match state.pool.get() {
-        Ok(conn) => {
-            if let Err(e) = progress::apply(&conn, &writes, now()) {
-                log::warn!("Could not save watch progress: {e}");
+    let applied = state
+        .pool
+        .get()
+        .map_err(AppError::from)
+        .and_then(|conn| Ok(progress::apply(&conn, &writes, now())?));
+    match applied {
+        Ok(Some(title)) => {
+            if let Err(e) = state.app.emit(WATCHED_EVENT, title) {
+                log::warn!("Failed to emit {WATCHED_EVENT}: {e}");
             }
         }
+        Ok(None) => {}
         Err(e) => log::warn!("Could not save watch progress: {e}"),
     }
 }
@@ -132,14 +143,15 @@ pub async fn get_watch_progress(
     .await
 }
 
-/// Mark a film (no episode id) or an episode watched, or forget it.
+/// Mark a film (no episode id) or an episode watched, or forget it. Answers
+/// with the film that left the watch later list for it.
 #[tauri::command]
 pub async fn set_watched(
     state: State<'_, AppState>,
     channel_id: i64,
     episode_id: Option<String>,
     watched: bool,
-) -> Result<(), AppError> {
+) -> Result<Option<SavedTitle>, AppError> {
     with_db(&state.pool, move |conn| {
         let episode = episode_id.unwrap_or_default();
         Ok(progress::set_watched(
