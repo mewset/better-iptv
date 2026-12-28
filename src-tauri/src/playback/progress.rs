@@ -13,6 +13,9 @@
 //! whether a title is watched, never which episode was played last.
 
 use super::ipc::Snapshot;
+use crate::commands::tmdb::cache_key_for;
+use crate::db::models::{Channel, TmdbKey};
+use crate::db::queries;
 use crate::db::watch_later::{remove_watched, SavedTitle};
 use crate::db::write_transaction;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -30,6 +33,9 @@ pub struct Session {
     pub id: u64,
     /// The film, or the series the episodes belong to.
     pub channel_id: i64,
+    /// The title that row had when playback started (`title_of`): a refresh can
+    /// give the row to another one while this plays on.
+    pub title: TmdbKey,
     /// The queued episodes' ids in playlist order; empty for a film.
     pub episodes: Vec<String>,
     /// The playlist entry seen last, to notice MPV moving to the next episode.
@@ -41,6 +47,34 @@ pub struct Session {
     /// and not read from the stored position, which unmarking the film deletes
     /// while it plays on.
     pub film_past_end: bool,
+}
+
+impl Session {
+    /// Playback of a stored film, or of episodes of a stored series, starting.
+    pub fn new(id: u64, channel_id: i64, channel: &Channel, episodes: Vec<String>) -> Self {
+        Self {
+            id,
+            channel_id,
+            title: title_of(channel),
+            episodes,
+            last_playlist_pos: 0,
+            last_entry_played: false,
+            film_past_end: false,
+        }
+    }
+}
+
+/// Which title a row is: its cache key, which a changed quality tag leaves
+/// alone. A name with nothing in it to make a key of stands for itself.
+fn title_of(channel: &Channel) -> TmdbKey {
+    match cache_key_for(channel) {
+        Some((key, _, _)) => key,
+        None => TmdbKey {
+            title: channel.name.clone(),
+            year: 0,
+            content_type: channel.content_type.clone(),
+        },
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,16 +170,24 @@ fn leave_watch_later(
     }
 }
 
-/// Apply writes. Watched sticks: watching again from the start keeps the mark.
-/// Returns the film that left the watch later list because it was finished.
+/// Apply the writes of a session that plays `title`. One whose row is another
+/// title by now, or gone, is dropped. Watched sticks: watching again from the
+/// start keeps the mark. Returns the film that left the watch later list
+/// because it was finished.
 pub fn apply(
     conn: &Connection,
+    title: &TmdbKey,
     writes: &[Write],
     now: i64,
 ) -> rusqlite::Result<Option<SavedTitle>> {
     let mut tx = write_transaction(conn)?;
     let mut removed = None;
     for write in writes {
+        let (Write::Progress { channel_id, .. } | Write::Watched { channel_id, .. }) = write;
+        let row = queries::get_channel_by_id(&tx, *channel_id)?;
+        if row.is_none_or(|row| title_of(&row) != *title) {
+            continue;
+        }
         match write {
             Write::Progress {
                 channel_id,
@@ -293,15 +335,43 @@ mod tests {
         }
     }
 
+    fn key(title: &str, content_type: &str) -> TmdbKey {
+        TmdbKey {
+            title: title.into(),
+            year: 0,
+            content_type: content_type.into(),
+        }
+    }
+
     fn film(channel_id: i64) -> Session {
         Session {
             id: 1,
             channel_id,
+            title: key("film", "vod"),
             episodes: vec![],
             last_playlist_pos: 0,
             last_entry_played: false,
             film_past_end: false,
         }
+    }
+
+    fn row(conn: &Connection, id: i64) -> Channel {
+        queries::get_channel_by_id(conn, id).unwrap().unwrap()
+    }
+
+    /// `apply` for a session that plays what its row is now.
+    fn apply(
+        conn: &Connection,
+        writes: &[Write],
+        now: i64,
+    ) -> rusqlite::Result<Option<SavedTitle>> {
+        let mut removed = None;
+        for write in writes {
+            let (Write::Progress { channel_id, .. } | Write::Watched { channel_id, .. }) = write;
+            let title = title_of(&row(conn, *channel_id));
+            removed = super::apply(conn, &title, std::slice::from_ref(write), now)?;
+        }
+        Ok(removed)
     }
 
     fn episodes(channel_id: i64, ids: &[&str]) -> Session {
@@ -571,7 +641,7 @@ mod tests {
         save(&conn, p, film);
         let mut session = self::film(film);
         let removed = play_to(&conn, &mut session, 95.0).unwrap();
-        restore(&conn, removed).unwrap();
+        restore(&conn, removed, None).unwrap();
         assert_eq!(play_to(&conn, &mut session, 96.0), None);
         assert!(is_saved(&conn, p));
     }
@@ -596,9 +666,7 @@ mod tests {
         play_to(&conn, &mut session, 50.0);
         let removed = set_watched(&conn, film, "", true, 100).unwrap().unwrap();
         assert_eq!(play_to(&conn, &mut session, 95.0), None);
-        // Undo takes the mark back too, and with it the stored position
-        set_watched(&conn, film, "", false, 100).unwrap();
-        restore(&conn, removed).unwrap();
+        restore(&conn, removed, Some(film)).unwrap();
         assert_eq!(play_to(&conn, &mut session, 96.0), None);
         assert!(is_saved(&conn, p));
     }
@@ -691,5 +759,86 @@ mod tests {
         assert_eq!(set_watched(&conn, film, "", true, 300).unwrap(), None);
         assert!(is_watched());
         assert_eq!(watch_later::list(&conn, p).unwrap(), before);
+    }
+
+    /// A refresh gives the row to another title, or the same one another name.
+    fn rename(conn: &Connection, id: i64, name: &str) {
+        conn.execute(
+            "UPDATE channels SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )
+        .unwrap();
+    }
+
+    /// What `session` writes when it is seen at `percent` of the film.
+    fn seen_at(
+        conn: &Connection,
+        session: &mut Session,
+        percent: f64,
+    ) -> rusqlite::Result<Option<SavedTitle>> {
+        let writes = step(session, snap(percent * 60.0, Some(6000.0), 0));
+        assert!(!writes.is_empty());
+        super::apply(conn, &session.title.clone(), &writes, 200)
+    }
+
+    #[test]
+    fn a_film_whose_row_became_another_one_writes_nothing_to_it() {
+        for name in ["Moonfall (2022)", "[REC]"] {
+            let (conn, p, id) = library("Arrival (2016)", "vod");
+            let mut session = Session::new(1, id, &row(&conn, id), vec![]);
+            rename(&conn, id, name);
+            // The film that took the row over is saved, or cannot be
+            let _ = save_channel(&conn, id, false, "2026-12-28T10:00:00.000Z");
+            let saved = watch_later::list(&conn, p).unwrap();
+            assert_eq!(seen_at(&conn, &mut session, 50.0).unwrap(), None);
+            assert_eq!(seen_at(&conn, &mut session, 95.0).unwrap(), None);
+            assert!(list(&conn, p).unwrap().is_empty(), "{name}");
+            assert_eq!(watch_later::list(&conn, p).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    fn a_film_whose_row_is_gone_writes_nothing() {
+        let (conn, p, id) = library("Arrival (2016)", "vod");
+        let mut session = Session::new(1, id, &row(&conn, id), vec![]);
+        conn.execute("DELETE FROM channels", []).unwrap();
+        assert_eq!(seen_at(&conn, &mut session, 95.0).unwrap(), None);
+        assert!(list(&conn, p).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_changed_quality_tag_is_the_same_film() {
+        let (conn, p, id) = library("Arrival (2016) HD", "vod");
+        let saved = save(&conn, p, id);
+        let mut session = Session::new(1, id, &row(&conn, id), vec![]);
+        rename(&conn, id, "Arrival (2016) 4K");
+        assert_eq!(seen_at(&conn, &mut session, 95.0).unwrap(), Some(saved));
+        assert!(list(&conn, p).unwrap()[0].watched);
+    }
+
+    #[test]
+    fn a_name_without_a_cache_key_is_a_title_too() {
+        let (conn, p, id) = library("[REC] (2007)", "vod");
+        assert!(cache_key_for(&row(&conn, id)).is_none());
+        let mut session = Session::new(1, id, &row(&conn, id), vec![]);
+        seen_at(&conn, &mut session, 50.0).unwrap();
+        assert_eq!(list(&conn, p).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn episodes_go_to_the_series_they_were_started_from() {
+        let (conn, p, id) = library("Dark", "series");
+        let queue = vec!["e1".to_string(), "e2".to_string()];
+        let mut session = Session::new(1, id, &row(&conn, id), queue);
+        seen_at(&conn, &mut session, 50.0).unwrap();
+        let before = list(&conn, p).unwrap();
+        assert_eq!(before.len(), 1);
+
+        rename(&conn, id, "1899");
+        // On to the next episode: both the mark and the position are Dark's
+        let writes = step(&mut session, snap(600.0, Some(2400.0), 1));
+        assert_eq!(writes.len(), 2);
+        super::apply(&conn, &session.title, &writes, 300).unwrap();
+        assert_eq!(list(&conn, p).unwrap(), before);
     }
 }

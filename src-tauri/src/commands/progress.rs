@@ -2,6 +2,7 @@
 //! background task share (`playback::progress`).
 
 use crate::commands::with_db;
+use crate::db::models::Channel;
 use crate::db::watch_later::SavedTitle;
 use crate::error::AppError;
 use crate::playback::ipc::{self, Snapshot};
@@ -45,6 +46,7 @@ fn record(
         return Ok(None);
     };
     let writes = progress::step(&mut seen, snap);
+    let title = seen.title.clone();
     // The session keeps what was seen even if saving it fails: the next
     // snapshot is compared with where the player was, not with what is stored
     match watching.lock() {
@@ -57,7 +59,7 @@ fn record(
     if writes.is_empty() {
         return Ok(None);
     }
-    Ok(progress::apply(&*pool.get()?, &writes, now())?)
+    Ok(progress::apply(&*pool.get()?, &title, &writes, now())?)
 }
 
 fn record_blocking(state: &AppState) {
@@ -120,18 +122,16 @@ pub fn clear_session(state: &AppState) {
     }
 }
 
-/// After MPV started a film or episodes: track them.
-pub fn begin_session(state: &AppState, channel_id: i64, episodes: Vec<String>) {
+/// After MPV started a film (`channel`) or episodes of a series (its
+/// `channel`): track them. The row is the one read when they were started.
+pub fn begin_session(state: &AppState, channel: &Channel, episodes: Vec<String>) {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let Some(channel_id) = channel.id else {
+        return;
+    };
     if let Ok(mut guard) = state.watching.lock() {
-        *guard = Some(Session {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            channel_id,
-            episodes,
-            last_playlist_pos: 0,
-            last_entry_played: false,
-            film_past_end: false,
-        });
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        *guard = Some(Session::new(id, channel_id, channel, episodes));
     }
 }
 
@@ -186,6 +186,7 @@ pub async fn set_watched(
 mod tests {
     use super::*;
     use crate::commands::watch_later::save_channel;
+    use crate::db::queries;
     use crate::db::test_helpers::{create_test_channel, create_test_playlist};
     use crate::epg::test_support::{pool_in, TestDir};
     use std::sync::mpsc;
@@ -249,14 +250,10 @@ mod tests {
         conn.execute("UPDATE channels SET content_type = 'vod'", [])
             .unwrap();
         save_channel(&conn, channel_id, false, SAVED_AT).unwrap();
-        let session = Session {
-            id: 1,
-            channel_id,
-            episodes: Vec::new(),
-            last_playlist_pos: 0,
-            last_entry_played: false,
-            film_past_end: false,
-        };
+        let channel = queries::get_channel_by_id(&conn, channel_id)
+            .unwrap()
+            .unwrap();
+        let session = Session::new(1, channel_id, &channel, Vec::new());
         (pool, session)
     }
 
@@ -320,6 +317,24 @@ mod tests {
         let rows = progress::list(&pool.get().unwrap(), 1).unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| !row.watched), "{rows:?}");
+    }
+
+    #[test]
+    fn a_film_that_took_over_the_row_stays_on_the_list() {
+        let dir = TestDir::new("progress-row-taken");
+        let (pool, session) = saved_film(&dir);
+        let watching = Mutex::new(Some(session));
+        pool.get()
+            .unwrap()
+            .execute_batch(
+                "UPDATE channels SET name = 'Ronin (1998)';
+                 UPDATE watch_later SET title = 'Ronin', lib_title = 'ronin', lib_year = 1998;",
+            )
+            .unwrap();
+        assert_eq!(record(&pool, &watching, at(95.0)).unwrap(), None);
+        let conn = pool.get().unwrap();
+        assert_eq!(crate::db::watch_later::list(&conn, 1).unwrap().len(), 1);
+        assert!(progress::list(&conn, 1).unwrap().is_empty());
     }
 
     #[test]
