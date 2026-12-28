@@ -6,7 +6,7 @@ import { startWatchLaterEvents } from '../../lib/watchLaterEvents';
 import { usePlayerStore } from '../../stores/player-store';
 import { useProgressStore } from '../../stores/progress-store';
 import { reloadAfterPlaylistRefresh } from '../../lib/afterPlaylistRefresh';
-import type { SavedTitle, TitleHit, WatchLaterItem } from '../../lib/tauri';
+import type { SavedTitle, TitleHit, TmdbCard, WatchLaterItem } from '../../lib/tauri';
 import type { Channel } from '../../types';
 
 const unlisten = vi.fn();
@@ -63,7 +63,8 @@ let list: WatchLaterItem[];
 /** Answers that replace the defaults below, per command. */
 let overrides: Record<string, (args: Record<string, unknown>) => unknown>;
 
-const { load, toggleChannel, saveTitle, remove, markSeen } = useWatchLaterStore.getInitialState();
+const { load, toggleChannel, readyNow, saveTitle, remove, markSeen } =
+  useWatchLaterStore.getInitialState();
 const state = () => useWatchLaterStore.getState();
 const toast = () => usePlayerStore.getState().toast;
 const calls = (cmd: string) =>
@@ -126,6 +127,8 @@ beforeEach(async () => {
     ...usePlayerStore.getInitialState(),
     currentPlaylist: { id: 1, name: 'P1', auto_refresh: false },
   });
+  // The rows of titles 1 to 9, as `item` numbers them
+  usePlayerStore.getState().setChannels([1, 2, 3, 4, 5, 6, 7, 8, 9].map((id) => film(id * 10)));
   await useProgressStore.getState().load(1);
 });
 
@@ -601,6 +604,85 @@ describe('toggleChannel', () => {
     await toggleChannel(hd);
     expect(toast()?.message).toBe(FAILED);
   });
+
+  // Home holds rows of its own, which can be older than the library
+  it('acts on the title it is given, not on the one that has its id now', async () => {
+    usePlayerStore.getState().setChannels([film(10, 'Moonfall'), film(60, 'Dune')]);
+    list = [item(1, 'Moonfall', { channel_ids: [10] })];
+    await load(1);
+    await toggleChannel(hd);
+    expect(calls('save_channel_for_later')).toEqual([{ channelId: 60, fourK: false }]);
+    expect(calls('remove_from_watch_later')).toEqual([]);
+  });
+
+  it('changes nothing, and says so, for a title that has left the library', async () => {
+    usePlayerStore.getState().setChannels([film(10, 'Moonfall')]);
+    list = [item(1, 'Moonfall', { channel_ids: [10] })];
+    await load(1);
+    await toggleChannel(hd);
+    expect(calls('save_channel_for_later')).toEqual([]);
+    expect(calls('remove_from_watch_later')).toEqual([]);
+    expect(toast()?.message).toBe(FAILED);
+  });
+});
+
+describe('readyNow', () => {
+  const none = () => false;
+  const loads = () => calls('get_watch_later').length;
+  const moonfall = item(1, 'Moonfall', { channel_ids: [60] });
+  /** A refresh swaps the ids of two films, and the list is not read again for it. */
+  const refreshUnread = async () => {
+    usePlayerStore.getState().setChannels([film(60, 'Moonfall'), film(61, 'Arrival')]);
+    list = [moonfall];
+    await load(1);
+    overrides.get_channels = () => [film(60, 'Arrival'), film(61, 'Moonfall')];
+    overrides.get_watch_later = () => Promise.reject(new Error('locked'));
+    await reloadAfterPlaylistRefresh(1);
+    list = [{ ...moonfall, channel_ids: [61] }];
+  };
+
+  it('answers from the list while it is of the library on screen', async () => {
+    list = [item(1, 'Dune', { channel_ids: [10, 20] })];
+    await load(1);
+    const before = loads();
+    expect((await readyNow(state().items[0], none))?.channel.id).toBe(10);
+    expect((await readyNow(state().items[0], (c) => c.id === 10))?.channel.id).toBe(20);
+    expect(loads()).toBe(before);
+  });
+
+  it('reads the list again when it is of an older library, on screen too', async () => {
+    await refreshUnread();
+    delete overrides.get_watch_later;
+    const title = await readyNow(state().items[0], none);
+    expect(title?.channel).toMatchObject({ id: 61, name: 'Moonfall' });
+    await vi.waitFor(() => expect(state().byChannel.get(61)?.title).toBe('Moonfall'));
+    expect(toast()).toBeNull();
+  });
+
+  it('answers nothing, and says so, when that read fails', async () => {
+    await refreshUnread();
+    expect(await readyNow(state().items[0], none)).toBeNull();
+    expect(toast()?.message).toBe(FAILED);
+  });
+
+  it('answers nothing, and says so, for a title the library no longer has', async () => {
+    await refreshUnread();
+    delete overrides.get_watch_later;
+    list = [{ ...moonfall, channel_ids: [] }];
+    expect(await readyNow(state().items[0], none)).toBeNull();
+    expect(toast()?.message).toBe(FAILED);
+  });
+
+  it('answers nothing when the profile was left meanwhile', async () => {
+    await refreshUnread();
+    const answers = holdLoads();
+    const opening = readyNow(state().items[0], none);
+    delete overrides.get_watch_later;
+    await switchTo(2);
+    answers[0](list);
+    expect(await opening).toBeNull();
+    expect(toast()).toBeNull();
+  });
 });
 
 describe('a bookmark while the list lags behind the library', () => {
@@ -706,10 +788,25 @@ describe('a bookmark while the list lags behind the library', () => {
     expect(calls('get_watch_later')).toHaveLength(before + 1);
   });
 
-  it('keeps the list with the old library when the new one cannot be read', async () => {
+  it('shows no row of the old library when the new one cannot be read', async () => {
+    const read = overrides.get_channels;
     overrides.get_channels = () => Promise.reject(new Error('locked'));
     await reloadAfterPlaylistRefresh(1);
-    expect(state().byChannel.get(60)?.title).toBe('Moonfall');
+    const { channels, channelLoad, retryChannels } = usePlayerStore.getState();
+    expect(channels).toEqual([]);
+    expect(channelLoad.live).toBe('error');
+    // The list is of the new library, whose rows Retry brings
+    expect(state().byChannel.get(61)?.title).toBe('Moonfall');
+    overrides.get_channels = read;
+    await retryChannels();
+    await toggleChannel(arrival);
+    expect(saves()).toEqual([{ channelId: 60, fourK: false }]);
+  });
+
+  it('forgets the TMDB cards, which are by channel id', async () => {
+    usePlayerStore.setState({ tmdbCards: new Map([[60, {} as TmdbCard]]) });
+    await reloadAfterPlaylistRefresh(1);
+    expect(usePlayerStore.getState().tmdbCards.size).toBe(0);
   });
 });
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import {
   getFeaturedTitles,
@@ -12,6 +12,7 @@ import {
 } from '../lib/tauri';
 import { TMDB_BACKGROUND_PROGRESS_EVENT, type TmdbBackgroundProgress } from '../lib/tmdb';
 import { logger } from '../lib/logger';
+import { usePlayerStore } from '../stores/player-store';
 import { useNow } from './useNow';
 
 /** One of the banner's other titles: trending today or popular, with its card. */
@@ -23,7 +24,15 @@ export interface HomeFeatured {
 /** How many featured titles the banner asks cards for; it shows at most ten in all. */
 const FEATURED_MAX = 24;
 
-const NO_BANNER: { pick: HomePick | null; featured: HomeFeatured[] } = { pick: null, featured: [] };
+interface Banner {
+  pick: HomePick | null;
+  featured: HomeFeatured[];
+}
+const NO_ROWS: HomeRow[] = [];
+const NO_BANNER: Banner = { pick: null, featured: [] };
+
+/** What an answer is of: a profile's library, as `playlistRefreshes` counts them. */
+type Held<T> = { of: string; value: T } | null;
 
 export interface HomeRowsState {
   rows: HomeRow[];
@@ -42,17 +51,15 @@ export interface HomeRowsState {
 
 /**
  * The day's Home rows and banner for a profile. Loads when `enabled` (the gate is open
- * and Home is the section), again on a profile switch, and again when the
- * background scan reports itself finished, since that is when new titles
- * qualify. Errors are logged and leave the page empty; Home is not a task
+ * and Home is the section), again on a profile switch or a playlist refresh,
+ * and again when the background scan reports itself finished, since that is
+ * when new titles qualify. The titles come with their rows, which only hold
+ * for the library they were read from: those of another one are never shown. Errors are logged and leave the page empty; Home is not a task
  * the user started, so no toast.
  */
 export function useHomeRows(playlistId: number | null, enabled: boolean): HomeRowsState {
-  const [rows, setRows] = useState<HomeRow[]>([]);
-  const [banner, setBanner] = useState<{ pick: HomePick | null; featured: HomeFeatured[] }>(
-    NO_BANNER
-  );
-  const [loading, setLoading] = useState(false);
+  const [rows, setRows] = useState<Held<HomeRow[]>>(null);
+  const [banner, setBanner] = useState<Held<Banner>>(null);
   const [progress, setProgress] = useState<TmdbBackgroundProgress | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   // The local calendar date the rows were planned for, from the shared
@@ -61,10 +68,8 @@ export function useHomeRows(playlistId: number | null, enabled: boolean): HomeRo
   // nothing else changed; the fetch effect below depends on it, so a tick
   // that crosses midnight refetches.
   const homeDate = new Date(useNow()).toDateString();
-  // The playlist id of the last successful load, so a scan-finish reload of
-  // the same profile does not flash a skeleton over already-rendered rows,
-  // while a profile switch (or re-entering Home) still shows one.
-  const loadedForRef = useRef<number | null>(null);
+  const refreshes = usePlayerStore((s) => s.playlistRefreshes);
+  const library = enabled && playlistId !== null ? `${playlistId}/${refreshes}` : null;
 
   useEffect(() => {
     if (!enabled) return;
@@ -87,49 +92,48 @@ export function useHomeRows(playlistId: number | null, enabled: boolean): HomeRo
   }, [enabled]);
 
   useEffect(() => {
-    if (!enabled || playlistId == null) {
-      setRows([]);
-      setBanner(NO_BANNER);
-      setLoading(false);
+    if (library === null || playlistId === null) {
+      setRows(null);
+      setBanner(null);
       setProgress(null);
-      loadedForRef.current = null;
       return;
     }
     let cancelled = false;
-    setLoading(loadedForRef.current !== playlistId);
     getHomeRows(playlistId)
-      .then((r) => {
-        if (!cancelled) {
-          setRows(r);
-          loadedForRef.current = playlistId;
-        }
-      })
       .catch((err) => {
         logger.error('Failed to load Home rows:', err);
-        if (!cancelled) setRows([]);
+        return NO_ROWS;
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+      .then((value) => {
+        if (!cancelled) setRows({ of: library, value });
       });
     // The banner is independent of the rows: a failed pick or list leaves the rows up.
-    void loadBanner(playlistId).then((b) => {
-      if (!cancelled) setBanner(b);
+    void loadBanner(playlistId).then((value) => {
+      if (!cancelled) setBanner({ of: library, value });
     });
     return () => {
       cancelled = true;
     };
-  }, [enabled, playlistId, reloadKey, homeDate]);
+  }, [library, playlistId, reloadKey, homeDate]);
 
-  return { rows, pick: banner.pick, featured: banner.featured, loading, progress };
+  // A scan-finish reload of the same library keeps what is on screen until
+  // the answer; only a library without one yet shows the skeleton
+  const rowsNow = rows !== null && rows.of === library ? rows.value : null;
+  const bannerNow = banner !== null && banner.of === library ? banner.value : NO_BANNER;
+  return {
+    rows: rowsNow ?? NO_ROWS,
+    pick: bannerNow.pick,
+    featured: bannerNow.featured,
+    loading: library !== null && rowsNow === null,
+    progress,
+  };
 }
 
 /**
  * The pick and the featured titles with their cards, all settled before the
  * banner sees any of it. Each part fails on its own, logged, and is left out.
  */
-async function loadBanner(
-  playlistId: number
-): Promise<{ pick: HomePick | null; featured: HomeFeatured[] }> {
+async function loadBanner(playlistId: number): Promise<Banner> {
   const featuredOf = (contentType: 'vod' | 'series') =>
     getFeaturedTitles(playlistId, contentType)
       .then((items) => (Array.isArray(items) ? items : []))

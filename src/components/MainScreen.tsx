@@ -654,12 +654,15 @@ export default function MainScreen() {
     () => savedVersionIds(laterItems, laterRows),
     [laterItems, laterRows]
   );
-  // The open page's own row, which its bookmark stands for: a refresh behind
-  // the page may have given the title's id to another one.
+  // The open page's own row, which everything on it goes by: a refresh behind
+  // the page may have given the title's id to another one. Null when the
+  // library has no such title, or is not read yet; the page then shows the
+  // row it was opened with.
   const detailRow = useMemo(
     () => detailChannel && currentRow(detailChannel, allChannels),
     [detailChannel, allChannels]
   );
+  const pageChannel = detailRow ?? detailChannel;
   const homeLater = useMemo(
     () =>
       homeOn
@@ -762,6 +765,7 @@ export default function MainScreen() {
   // The banner's titles for the section: TMDB's trending today, then popular
   // recent releases, from the backend; refreshed every ten minutes (the
   // trending list itself changes once a day).
+  const playlistRefreshes = usePlayerStore((s) => s.playlistRefreshes);
   const [featured, setFeatured] = useState<{ section: string; items: FeaturedTitle[] } | null>(
     null
   );
@@ -782,7 +786,7 @@ export default function MainScreen() {
       alive = false;
       clearInterval(timer);
     };
-  }, [currentPlaylist?.id, contentTypeFilter]);
+  }, [currentPlaylist?.id, contentTypeFilter, playlistRefreshes]);
   const featuredItems = useMemo(
     () =>
       featured?.section === contentTypeFilter && Array.isArray(featured.items)
@@ -1147,6 +1151,27 @@ export default function MainScreen() {
     [guardedStart]
   );
 
+  // A saved title is started from what the library has of it now, not from
+  // the row its card was drawn with. Home leaves out more than the page does,
+  // and has a version of its own for a title then.
+  const startSaved = useCallback(
+    async (item: WatchLaterItem, start: (channel: Channel) => unknown) => {
+      const isBlocked = (c: Channel) =>
+        homeOn ? !homeSafe(c) : shouldBlockChannel(c, homeParental);
+      const title = await useWatchLaterStore.getState().readyNow(item, isBlocked);
+      if (title) start(title.channel);
+    },
+    [homeOn, homeSafe, homeParental]
+  );
+  const openSaved = useCallback(
+    (_: Channel, item?: WatchLaterItem) => void (item && startSaved(item, handleOpenTitle)),
+    [startSaved, handleOpenTitle]
+  );
+  const playSaved = useCallback(
+    (_: Channel, item?: WatchLaterItem) => void (item && startSaved(item, handlePlayChannel)),
+    [startSaved, handlePlayChannel]
+  );
+
   const handlePlayEpisode = useCallback(
     async (
       episodeId: string,
@@ -1157,18 +1182,18 @@ export default function MainScreen() {
     ) => {
       if (!currentPlaylist) return;
       // The series the episodes belong to, for watch progress
-      const seriesChannelId = detailChannel?.id;
+      const seriesChannelId = pageChannel?.id;
       const ids =
         remainingEpisodes && remainingEpisodes.length > 0
           ? remainingEpisodes.map((ep) => ep.id)
           : [episodeId];
       // The page's series, for the dock's names of the queued episodes
       const series = usePlayerStore.getState().currentSeries;
-      const names = [detailChannel?.name ?? '', series?.info.name ?? ''];
+      const names = [pageChannel?.name ?? '', series?.info.name ?? ''];
       const queued =
-        detailChannel && series
+        pageChannel && series
           ? {
-              series: detailChannel,
+              series: pageChannel,
               queue: dockQueue(
                 series,
                 ids,
@@ -1199,14 +1224,14 @@ export default function MainScreen() {
         logger.error('Failed to play episode:', err);
       }
     },
-    [currentPlaylist, detailChannel, playEpisodeAction, playLocalEpisodesAction]
+    [currentPlaylist, pageChannel, playEpisodeAction, playLocalEpisodesAction]
   );
 
   // Xtream profiles fetch the series from the provider; M3U profiles read
   // the episodes grouped at import. Memoised: DetailView re-loads when it changes.
+  const pageId = pageChannel?.id ?? null;
   const loadSeries = useCallback(async (): Promise<SeriesInfo> => {
-    if (!detailChannel) throw new Error('No series selected');
-    if (detailChannel.content_type !== 'series') throw new Error('Not a series');
+    if (pageId === null) throw new Error('No series selected');
     // Never ask a different profile's provider about this series.
     if (currentPlaylist?.id !== detailPlaylistId) {
       throw new Error('The series belongs to another profile');
@@ -1215,17 +1240,17 @@ export default function MainScreen() {
     const username = currentPlaylist?.xtream_username;
     const password = currentPlaylist?.xtream_password;
     if (url && username && password) {
-      const seriesId = await getXtreamSeriesId(detailChannel.id);
+      const seriesId = await getXtreamSeriesId(pageId);
       if (seriesId === null) {
-        logger.error('No Xtream series id in the URL of channel', detailChannel.id);
+        logger.error('No Xtream series id in the URL of channel', pageId);
         throw new Error('Failed to load series: Invalid URL format');
       }
       return getSeriesInfo(url, username, password, seriesId);
     }
-    return getLocalSeriesInfo(detailChannel.id);
-  }, [detailChannel, detailPlaylistId, currentPlaylist]);
+    return getLocalSeriesInfo(pageId);
+  }, [pageId, detailPlaylistId, currentPlaylist]);
   // Movies have nothing to load; DetailView skips the loader when it is absent.
-  const seriesLoader = detailChannel?.content_type === 'series' ? loadSeries : undefined;
+  const seriesLoader = pageChannel?.content_type === 'series' ? loadSeries : undefined;
 
   const handlePinSuccess = useCallback(() => {
     setShowPinModal(false);
@@ -1413,11 +1438,11 @@ export default function MainScreen() {
   // profile switch; the detail view already shows the provider data.
   const handleDetails = useCallback(
     (details: TmdbDetails) => {
-      if (!detailChannel) return;
-      const card = cardFromDetails(detailChannel.id, details);
+      if (pageId === null) return;
+      const card = cardFromDetails(pageId, details);
       if (card) setTmdbCards([card]);
     },
-    [detailChannel, setTmdbCards]
+    [pageId, setTmdbCards]
   );
 
   // A profile switch closes the detail view. The render below already
@@ -1704,11 +1729,12 @@ export default function MainScreen() {
             initialTab={settingsTab}
             leaveRef={settingsRef}
           />
-        ) : detailOpen && detailChannel ? (
+        ) : detailOpen && detailChannel && pageChannel ? (
           // Its own error screen covers an unparsable Xtream URL.
           <DetailView
             key={detailChannel.id}
-            channel={detailChannel}
+            channel={pageChannel}
+            inLibrary={detailRow !== null}
             loadSeries={seriesLoader}
             onBack={closeDetail}
             onPlay={handlePlayChannel}
@@ -1716,7 +1742,7 @@ export default function MainScreen() {
             onToggleFavorite={toggleChannelFavorite}
             savedForLater={detailRow !== null && savedForLaterIds.has(detailRow.id)}
             onToggleWatchLater={detailRow ? () => toggleWatchLater(detailRow) : undefined}
-            isPlaying={isPlaying && currentChannel?.id === detailChannel.id}
+            isPlaying={isPlaying && currentChannel?.id === pageChannel.id}
             onFixMatch={handleFixMatch}
             onDetails={handleDetails}
             detailsOverride={matchOverride}
@@ -1736,8 +1762,8 @@ export default function MainScreen() {
             renderPoster={(channel, rail, index) => (
               <PosterCard
                 channel={channel}
-                onOpen={handleOpenTitle}
-                onPlay={handlePlayChannel}
+                onOpen={rail.key === 'later' ? openSaved : handleOpenTitle}
+                onPlay={rail.key === 'later' ? playSaved : handlePlayChannel}
                 tmdb={tmdbCards.get(channel.id) ?? homeRowCards.get(channel.id)}
                 onToggleFavorite={toggleChannelFavorite}
                 savedForLater={savedForLaterIds.has(channel.id)}
@@ -1778,8 +1804,8 @@ export default function MainScreen() {
                 <PosterCard
                   channel={channel}
                   title={item.title}
-                  onOpen={handleOpenTitle}
-                  onPlay={handlePlayChannel}
+                  onOpen={openSaved}
+                  onPlay={playSaved}
                   tmdb={tmdbCards.get(channel.id)}
                   isNew={item.state === 'new'}
                   saved={item}
@@ -1788,7 +1814,7 @@ export default function MainScreen() {
                   parentalVisibility={parentalVisibility}
                 />
               )}
-              onOpenReady={handleOpenTitle}
+              onOpenReady={({ channel, item }) => openSaved(channel, item)}
               onOpenMissing={openWaiting}
               onRemove={removeFromLater}
               onSearch={() => searchInputRef.current?.focus()}

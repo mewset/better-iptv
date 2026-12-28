@@ -4,9 +4,10 @@ import { invoke } from '@tauri-apps/api/core';
 import MainScreen from '../../components/MainScreen';
 import { usePlayerStore } from '../../stores/player-store';
 import { useEpgStore } from '../../stores/epg-store';
+import { resetPlaybackGuard } from '../../lib/playGuard';
 import type { Channel, Playlist } from '../../types';
 import { epgStatus } from '../epgFixtures';
-import { renderSettled } from '../renderSettled';
+import { renderSettled, settle } from '../renderSettled';
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
@@ -171,6 +172,7 @@ function seedStore() {
 
 describe('MainScreen: Home', () => {
   beforeEach(() => {
+    resetPlaybackGuard();
     useEpgStore.setState(useEpgStore.getInitialState(), true);
     seedStore();
   });
@@ -204,6 +206,30 @@ describe('MainScreen: Home', () => {
     expect(rail().queryByRole('button', { name: 'Home' })).toBeNull();
     expect(rail().getByRole('button', { name: 'Live TV' })).toHaveAttribute('aria-current', 'page');
     expect(mockedInvoke.mock.calls.some((c) => c[0] === 'get_home_rows')).toBe(false);
+  });
+
+  it('shows and plays the titles of the library as it is after a refresh', async () => {
+    let answer = rows;
+    setupInvoke(true, undefined, rows, { get_home_rows: () => answer });
+    await renderSettled(<MainScreen />);
+    await screen.findByRole('region', { name: 'Action movies' });
+    // Ids 1 to 3 are other films now
+    const renewed = [11, 12, 13].map((id) => ({
+      ...item(1),
+      channel_id: id,
+      channel: movie(id, `Title ${id}`),
+    }));
+    answer = [{ ...rows[0], items: renewed }];
+    await act(async () => {
+      usePlayerStore.getState().setChannels(renewed.map((r) => r.channel));
+      usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 }));
+    });
+    const row = await screen.findByRole('region', { name: 'Action movies' });
+    fireEvent.click(within(row).getByRole('button', { name: 'Play Title 11' }));
+    await settle();
+    const played = mockedInvoke.mock.calls.filter(([c]) => c === 'play_channel');
+    expect(played.map(([, args]) => args)).toMatchObject([{ channelId: 11 }]);
+    expect(within(row).queryByRole('button', { name: 'Play Title 2' })).toBeNull();
   });
 
   it('opens the detail view from a poster', async () => {

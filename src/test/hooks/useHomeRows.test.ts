@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useHomeRows } from '../../hooks/useHomeRows';
 import { NOW_TICK_MS } from '../../hooks/useNow';
+import { usePlayerStore } from '../../stores/player-store';
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
@@ -194,6 +195,35 @@ describe('useHomeRows', () => {
     rerender({ id: 2 });
     expect(result.current.loading).toBe(true);
     await waitFor(() => expect(result.current.loading).toBe(false));
+  });
+
+  it('a playlist refresh drops what is held at once and reads it again', async () => {
+    const { result } = renderHook(() => useHomeRows(1, true));
+    await waitFor(() => expect(result.current.featured).toHaveLength(3));
+    await waitFor(() => expect(result.current.rows).toEqual(rows));
+    const renewed = [{ ...rows[0], genre: 'Comedy' }];
+    mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === 'get_home_rows' ? renewed : answer(cmd, args)
+    );
+    act(() => usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 })));
+    expect(result.current).toMatchObject({ rows: [], pick: null, featured: [], loading: true });
+    await waitFor(() => expect(result.current.rows).toEqual(renewed));
+    await waitFor(() => expect(result.current.pick).toEqual(pick));
+    expect(result.current.loading).toBe(false);
+  });
+
+  it('an answer from before a refresh is dropped', async () => {
+    const answers: Array<(r: unknown) => void> = [];
+    mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === 'get_home_rows' ? new Promise((resolve) => answers.push(resolve)) : answer(cmd, args)
+    );
+    const { result } = renderHook(() => useHomeRows(1, true));
+    act(() => usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 })));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => answers[0](rows));
+    expect(result.current).toMatchObject({ rows: [], loading: true });
+    await act(async () => answers[1](rows));
+    expect(result.current).toMatchObject({ rows, loading: false });
   });
 
   describe('midnight rollover', () => {

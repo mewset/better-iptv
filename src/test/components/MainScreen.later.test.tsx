@@ -4,8 +4,11 @@ import { invoke } from '@tauri-apps/api/core';
 import MainScreen from '../../components/MainScreen';
 import { usePlayerStore } from '../../stores/player-store';
 import { useEpgStore } from '../../stores/epg-store';
+import { useProgressStore } from '../../stores/progress-store';
 import { useWatchLaterStore } from '../../stores/watch-later-store';
+import { indexProgress } from '../../lib/watchProgress';
 import type { TmdbDetails, WatchLaterItem } from '../../lib/tauri';
+import { resetPlaybackGuard } from '../../lib/playGuard';
 import type { Channel, Playlist } from '../../types';
 import { inView, layOutCards, showOnly } from '../layout';
 import { renderSettled, settle } from '../renderSettled';
@@ -143,6 +146,7 @@ const titlesIn = (grid: HTMLElement) =>
 describe('MainScreen: Watch later', () => {
   beforeEach(() => {
     globalThis.Element.prototype.scrollIntoView = vi.fn();
+    resetPlaybackGuard();
     homeOpen = false;
     failing = new Set();
     takenOff = [];
@@ -153,6 +157,7 @@ describe('MainScreen: Watch later', () => {
     ];
     useEpgStore.setState(useEpgStore.getInitialState(), true);
     useWatchLaterStore.setState(useWatchLaterStore.getInitialState(), true);
+    useProgressStore.setState(useProgressStore.getInitialState(), true);
     usePlayerStore.setState({
       playlists: [home],
       activeProfileId: 1,
@@ -293,7 +298,8 @@ describe('MainScreen: Watch later', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Back' }));
 
     fireEvent.click(await screen.findByRole('button', { name: 'Play Dark' }));
-    fireEvent.click(await screen.findByRole('button', { name: /^(Back|Go back)$/ }));
+    // The page has a Back at once, which is gone when its episodes fail
+    fireEvent.click(await screen.findByRole('button', { name: fails ? 'Go back' : 'Back' }));
     expect(await ready()).toHaveFocus();
     expect(await ready()).toHaveAttribute('aria-activedescendant', 'grid-cell-3');
   });
@@ -594,6 +600,55 @@ describe('MainScreen: Watch later', () => {
       expect(calls('remove_from_watch_later')[0][1]).toEqual({ id: 1 });
     });
 
+    const watchedButton = () =>
+      screen.queryByRole('button', { name: /^(Mark as watched|Watched)$/ });
+
+    it('marks the film itself as watched when its id went to another one', async () => {
+      await openArrival();
+      await refresh([channel(10, 'Moonfall'), channel(60, 'Arrival')]);
+      fireEvent.click(watchedButton()!);
+      await settle();
+      expect(calls('set_watched').map(([, args]) => args)).toEqual([
+        { channelId: 60, episodeId: null, watched: true },
+      ]);
+    });
+
+    it('plays the film itself, and its star is its own', async () => {
+      await openArrival();
+      await refresh([
+        channel(10, 'Moonfall', 'vod', { is_favorite: true }),
+        channel(60, 'Arrival'),
+      ]);
+      fireEvent.click(screen.getByRole('button', { name: 'Add to favorites' }));
+      await settle();
+      expect(calls('toggle_favorite')[0][1]).toEqual({ channelId: 60 });
+      fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      await settle();
+      expect(calls('play_channel')[0][1]).toMatchObject({ channelId: 60 });
+    });
+
+    it('has no watched button, nor the progress of another film, without a row', async () => {
+      await openArrival();
+      expect(watchedButton()).not.toBeNull();
+      act(() => {
+        const entry = {
+          channel_id: 10,
+          episode_id: '',
+          position_secs: 1200,
+          duration_secs: 6000,
+          watched: false,
+          updated_at: 1,
+          played_at: 1,
+        };
+        useProgressStore.setState({ entries: [entry], index: indexProgress([entry]) });
+      });
+      expect(screen.getByRole('button', { name: /^Resume/ })).toBeInTheDocument();
+      await refresh([channel(10, 'Moonfall'), channel(20, 'Heat')]);
+      expect(watchedButton()).toBeNull();
+      expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+    });
+
     it('leaves another saved film alone while Watch later is still read', async () => {
       list = [savedItem(1, 'Moonfall', { channel_ids: [60] })];
       usePlayerStore.getState().setChannels([channel(10, 'Arrival'), channel(60, 'Moonfall')]);
@@ -692,8 +747,10 @@ describe('MainScreen: Watch later', () => {
       homeOpen = onHome;
       usePlayerStore.setState({ contentTypeFilter: section });
       await renderSettled(<MainScreen />);
-      const cards = await screen.findByRole('region', { name: 'Watch later' });
+      await screen.findByRole('region', { name: 'Watch later' });
       await swapIds();
+      // Home draws its rows anew after a refresh
+      const cards = await screen.findByRole('region', { name: 'Watch later' });
       fireEvent.click(
         within(cards).getByRole('button', { name: 'Remove Moonfall from Watch later' })
       );
@@ -713,6 +770,67 @@ describe('MainScreen: Watch later', () => {
       expect(bookmarks()).toContain('Remove Moonfall from Watch later');
       expect(calls('save_channel_for_later')).toHaveLength(0);
     });
+
+    const started = () => calls('play_channel').map(([, args]) => args);
+    const heading = () => screen.queryByRole('heading', { level: 1, name: /Arrival|Moonfall/ });
+    /** What a user can do with the card of Moonfall. */
+    const ways: Array<[string, (cards: HTMLElement) => void]> = [
+      [
+        'Play',
+        (cards) => fireEvent.click(within(cards).getByRole('button', { name: 'Play Moonfall' })),
+      ],
+      ['a click', (cards) => fireEvent.click(within(cards).getAllByRole('article')[1])],
+    ];
+    const enter = (cards: HTMLElement) => {
+      const grid = within(cards).getByRole('grid', { name: 'Ready to watch' });
+      act(() => grid.focus());
+      fireEvent.keyDown(grid, { key: 'ArrowRight' });
+      fireEvent.keyDown(grid, { key: 'Enter' });
+    };
+    const places: Array<[string, 'later' | 'home', string, (cards: HTMLElement) => void]> = [
+      ...ways.flatMap(([way, act]): typeof places => [
+        ['the page', 'later', way, act],
+        ['Home’s row', 'home', way, act],
+      ]),
+      ['the page', 'later', 'Enter', enter],
+    ];
+
+    it.each(places)(
+      'starts the title it names, on %s (%s) with %s',
+      async (_, section, way, go) => {
+        homeOpen = section === 'home';
+        usePlayerStore.setState({ contentTypeFilter: section });
+        await renderSettled(<MainScreen />);
+        await screen.findByRole('region', { name: 'Watch later' });
+        await swapIds();
+        // Home draws its rows anew after a refresh
+        const cards = await screen.findByRole('region', { name: 'Watch later' });
+        go(cards);
+        await waitFor(() => {
+          if (way === 'Play') expect(started()).toMatchObject([{ channelId: 10 }]);
+          else expect(heading()).toHaveTextContent('Moonfall');
+        });
+      }
+    );
+
+    it.each(places)(
+      'starts nothing when the list cannot be read, on %s (%s) with %s',
+      async (_, section, _way, go) => {
+        homeOpen = section === 'home';
+        usePlayerStore.setState({ contentTypeFilter: section });
+        await renderSettled(<MainScreen />);
+        await screen.findByRole('region', { name: 'Watch later' });
+        await swapIds();
+        // Home draws its rows anew after a refresh
+        const cards = await screen.findByRole('region', { name: 'Watch later' });
+        failing.add('get_watch_later');
+        go(cards);
+        expect(await screen.findByText("Couldn't update Watch later.")).toBeInTheDocument();
+        await settle();
+        expect(started()).toEqual([]);
+        expect(heading()).toBeNull();
+      }
+    );
   });
 
   it('keeps "New" through a title, Settings and a search, until the section is left', async () => {

@@ -76,7 +76,7 @@ describe('WatchLaterView', () => {
     fireEvent.focus(readyGrid());
     fireEvent.keyDown(readyGrid(), { key: 'ArrowRight' });
     fireEvent.keyDown(readyGrid(), { key: 'Enter' });
-    expect(p.onOpenReady).toHaveBeenCalledWith(p.ready[1].channel);
+    expect(p.onOpenReady).toHaveBeenCalledWith(p.ready[1]);
 
     fireEvent.focus(waitingGrid());
     fireEvent.keyDown(waitingGrid(), { key: 'Enter' });

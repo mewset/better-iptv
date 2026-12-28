@@ -12,7 +12,13 @@ import {
 } from '../lib/tauri';
 import { isFourK } from '../lib/fourK';
 import { logger } from '../lib/logger';
-import { currentRow, isSavedVersion } from '../lib/watchLater';
+import {
+  currentRow,
+  isSavedVersion,
+  readyTitles,
+  rowsById,
+  type ReadyTitle,
+} from '../lib/watchLater';
 import type { Channel } from '../types';
 import { usePlayerStore, type ToastAction } from './player-store';
 
@@ -44,6 +50,15 @@ interface WatchLaterState {
    * here it never rejects; the toast says when it failed.
    */
   toggleChannel: (channel: Channel) => Promise<void>;
+  /**
+   * What the library has now of a saved title a card stands for: the only way
+   * to play or open one. Null when it has nothing, or could not be asked; the
+   * toast says so.
+   */
+  readyNow: (
+    item: WatchLaterItem,
+    isBlocked: (channel: Channel) => boolean
+  ) => Promise<ReadyTitle | null>;
   /** Saves a TMDB title the library does not have. */
   saveTitle: (title: SaveTitle) => Promise<void>;
   remove: (item: WatchLaterItem) => Promise<void>;
@@ -146,20 +161,16 @@ function savedTitle(item: SavedTitle): SavedTitle {
 }
 
 /**
- * The row a bookmark stands for and the saved title it is a version of. What
- * the store holds answers that only for the library it was read against. While
- * it lags behind, or could not be read, the list is asked for here: what is on
- * screen waits for the next load. Null when there is nothing to act on.
+ * The titles as they are for the library on screen, which is what decides
+ * whatever a click does. Those the store holds, unless the library has been
+ * refreshed since they were read: they are then read again here. Null, which
+ * the toast has told of, when that failed; and when the profile was left.
  */
-async function savedNow(
-  channel: Channel
-): Promise<{ row: Channel; saved: WatchLaterItem | undefined } | null> {
+async function currentItems(): Promise<WatchLaterItem[] | null> {
   const playlistId = currentPlaylistId();
   const library = currentLibrary();
   const held = useWatchLaterStore.getState();
-  if (held.playlistId === playlistId && held.readAgainst === library) {
-    return { row: channel, saved: held.byChannel.get(channel.id) };
-  }
+  if (held.playlistId === playlistId && held.readAgainst === library) return held.items;
   if (playlistId === null) return null;
   let items: WatchLaterItem[];
   try {
@@ -169,11 +180,8 @@ async function savedNow(
     return null;
   }
   if (playlistId !== currentPlaylistId()) return null;
-  const row = currentRow(channel, usePlayerStore.getState().channels);
-  if (!row) return null;
   // Refreshed again meanwhile: this answer is as old as the one held
-  if (library !== currentLibrary()) return savedNow(row);
-  return { row, saved: withItems(items).byChannel.get(row.id) };
+  return library === currentLibrary() ? items : currentItems();
 }
 
 const UNDO = 'Undo';
@@ -257,10 +265,16 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
   toggleChannel: async (channel) => {
     if (channel.content_type === 'live') return;
     const playlistId = currentPlaylistId();
-    const now = await savedNow(channel);
-    if (!now) return;
-    const { row, saved } = now;
-    if (saved && isSavedVersion(saved, row, usePlayerStore.getState().channels)) {
+    const items = await currentItems();
+    if (!items) return;
+    const { channels } = usePlayerStore.getState();
+    const row = currentRow(channel, channels);
+    if (!row) {
+      failed(playlistId, 'The title is not in the library');
+      return;
+    }
+    const saved = items.find((i) => i.channel_ids.includes(row.id));
+    if (saved && isSavedVersion(saved, row, channels)) {
       await get().remove(saved);
       return;
     }
@@ -271,6 +285,22 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
       return;
     }
     await reloadWatchLater();
+  },
+
+  readyNow: async (item, isBlocked) => {
+    const shown = get().items;
+    const items = await currentItems();
+    if (!items) return null;
+    // Read here, so what is on screen is of an older library: it follows
+    if (items !== shown) void reloadWatchLater();
+    const now = items.filter((i) => i.id === item.id);
+    const rows = rowsById(
+      new Set(now.flatMap((i) => i.channel_ids)),
+      usePlayerStore.getState().channels
+    );
+    const [title] = readyTitles(now, rows, isBlocked);
+    if (!title) failed(item.playlist_id, 'The title is not in the library');
+    return title ?? null;
   },
 
   saveTitle: async (saving) => {

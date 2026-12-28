@@ -9,6 +9,7 @@ import { usePlayerStore } from '../stores/player-store';
 import { useWatchLaterStore } from '../stores/watch-later-store';
 import { getChannels, getPlaylists } from './tauri';
 import { logger } from './logger';
+import type { Channel } from '../types';
 
 export async function reloadAfterPlaylistRefresh(playlistId: number): Promise<void> {
   const store = usePlayerStore.getState;
@@ -20,17 +21,22 @@ export async function reloadAfterPlaylistRefresh(playlistId: number): Promise<vo
   }
 
   if (store().currentPlaylist?.id !== playlistId) return;
+  let freshChannels: Channel[] | null = null;
   try {
-    const freshChannels = await getChannels(playlistId);
-    // A switch while the fetch was in flight: these are the old profile's channels
-    if (store().currentPlaylist?.id !== playlistId) return;
-    store().setChannels(freshChannels);
-    usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 }));
+    freshChannels = await getChannels(playlistId);
   } catch (err) {
     logger.error('Failed to reload channels after refresh:', err);
-    // The old rows stay, and so does the list that was read for them
-    return;
   }
+  // A switch while the fetch was in flight: these are the old profile's channels
+  if (store().currentPlaylist?.id !== playlistId) return;
+  // Whatever is held by channel id is of the old library, whose ids can be
+  // other titles' now
+  usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 }));
+  store().clearTmdbCards();
+  if (freshChannels) store().setChannels(freshChannels);
+  // So are the rows on screen: this takes them down, and shows an error with
+  // a Retry if the new ones still cannot be read
+  else await store().loadChannels(playlistId);
   // After the channels, which "Now in your library" points to
   if (store().currentPlaylist?.id !== playlistId) return;
   await useWatchLaterStore.getState().load(playlistId);

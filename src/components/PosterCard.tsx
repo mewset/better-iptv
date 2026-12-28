@@ -11,10 +11,13 @@ import { progressFraction, progressKey } from '../lib/watchProgress';
 
 interface PosterCardProps {
   channel: Channel;
-  /** Frame click: opens the title (detail view for movies and series). */
-  onOpen: (channel: Channel) => void;
+  /**
+   * Frame click: opens the title (detail view for movies and series). The
+   * card of a saved title hands that over too, as Play does.
+   */
+  onOpen: (channel: Channel, saved?: WatchLaterItem) => void;
   /** Overlay Play for movies: plays directly. Falls back to `onOpen`. */
-  onPlay?: (channel: Channel) => void;
+  onPlay?: (channel: Channel, saved?: WatchLaterItem) => void;
   /** TMDB card data when known. */
   tmdb?: TmdbCard;
   /** Whether this channel is blocked by parental controls */
@@ -113,13 +116,15 @@ export const PosterCard = memo(function PosterCard({
     setFit(deviates ? 'contain' : 'cover');
   };
 
+  const start = (how: typeof onOpen) => (saved ? how(channel, saved) : how(channel));
+
   return (
     // Same mouse-shortcut convention as ChannelCard (issue #55): the frame's
     // onClick is the click target everyone reaches for, the Play/Open button
     // in the overlay is the keyboard path, and every inner control stops
     // propagation so it doesn't also trigger the frame's onClick.
     <article
-      onClick={() => onOpen(channel)}
+      onClick={() => start(onOpen)}
       className="group relative flex cursor-pointer flex-col gap-2"
     >
       <div
@@ -238,7 +243,7 @@ export const PosterCard = memo(function PosterCard({
                 onClick={(e) => {
                   e.stopPropagation();
                   // A series plays its next episode (MainScreen's playSeries)
-                  (onPlay ?? onOpen)(channel);
+                  start(onPlay ?? onOpen);
                 }}
                 // Narrow enough to sit beside both the star and the bookmark
                 className="flex h-9 min-w-0 flex-1 items-center justify-center gap-1 rounded-[10px] bg-accent px-1.5 text-sm font-semibold text-on-accent focus-visible:ring-2 focus-visible:ring-accent"
@@ -289,7 +294,7 @@ export const PosterCard = memo(function PosterCard({
             aria-label={`Unlock ${name} with PIN`}
             onClick={(e) => {
               e.stopPropagation();
-              onOpen(channel);
+              start(onOpen);
             }}
             className={`absolute inset-0 flex flex-col items-center justify-center gap-2 text-text focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
               blurMode ? 'bg-bg/55 backdrop-blur-md' : 'bg-bg/80'

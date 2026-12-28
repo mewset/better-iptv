@@ -12,7 +12,6 @@ import { useResponsiveGrid } from '../hooks/useResponsiveGrid';
 import { useTitleNav } from '../hooks/useTitleNav';
 import type { WatchLaterItem } from '../lib/tauri';
 import type { ReadyTitle } from '../lib/watchLater';
-import type { Channel } from '../types';
 import { MissingPosterCard } from './MissingPosterCard';
 import { TitleGrid } from './TitleGrid';
 
@@ -30,7 +29,7 @@ interface WatchLaterViewProps {
   waiting: WatchLaterItem[];
   /** Draws the poster of a title the library has. */
   renderReady: (title: ReadyTitle) => ReactNode;
-  onOpenReady: (channel: Channel) => void;
+  onOpenReady: (title: ReadyTitle) => void;
   onOpenMissing: (item: WatchLaterItem) => void;
   onRemove: (item: WatchLaterItem) => void;
   /** The empty list's button. */
@@ -101,7 +100,7 @@ export function WatchLaterView({
         listKey: 'later',
         onActivate: (item) => {
           const title = ready.find((t) => t.item === item);
-          if (title) onOpenReady(title.channel);
+          if (title) onOpenReady(title);
         },
       }),
     },

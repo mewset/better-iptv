@@ -28,6 +28,7 @@ import { useProgressStore } from '../stores/progress-store';
 import {
   finaleOf,
   formatPosition,
+  indexProgress,
   nextUp,
   progressFraction,
   progressKey,
@@ -39,6 +40,12 @@ import { cleanEpisodeTitle } from '../lib/episodeTitle';
 
 interface DetailViewProps {
   channel: Channel;
+  /**
+   * Whether `channel` is a row of the library as it is now. One that is not
+   * may share its id with another title: nothing is marked as watched then,
+   * and no progress is shown.
+   */
+  inLibrary?: boolean;
   /** Series only. Must be memoised by the caller: it is an effect dependency. */
   loadSeries?: () => Promise<SeriesInfo>;
   onBack: () => void;
@@ -154,8 +161,12 @@ function saveEpisodeView(view: EpisodeView): void {
   }
 }
 
+/** Before the library is read, or for a title that has left it. */
+const NO_PROGRESS = indexProgress([]);
+
 export default function DetailView({
   channel,
+  inLibrary = true,
   loadSeries,
   onBack,
   onPlay,
@@ -350,7 +361,7 @@ export default function DetailView({
   // series around it), as the rest of the queue does (`remainingFrom`).
   const playTitle = (episode: Episode): string => episode.title || shownTitle(episode);
   // Watch progress: episodes keyed by the series' channel, films by their own
-  const progress = useProgressStore((s) => s.index);
+  const progress = useProgressStore((s) => (inLibrary ? s.index : NO_PROGRESS));
   const setWatched = useProgressStore((s) => s.setWatched);
   const setEpisodesWatched = useProgressStore((s) => s.setEpisodesWatched);
   const episodeProgress = (episode: Episode) =>
@@ -515,7 +526,7 @@ export default function DetailView({
               />
             </button>
           )}
-          {!isSeries && (
+          {!isSeries && inLibrary && (
             <button
               type="button"
               aria-pressed={filmWatched}
@@ -634,7 +645,7 @@ export default function DetailView({
                     })}
                   </div>
                 )}
-                {seasonEpisodes.length > 0 && (
+                {seasonEpisodes.length > 0 && inLibrary && (
                   // The whole season at once: marks every episode, or clears
                   // them all when every one is already watched
                   <button
@@ -785,11 +796,13 @@ export default function DetailView({
                             <p className="mt-1 line-clamp-2 text-sm text-text-muted">{plot}</p>
                           )}
                         </div>
-                        <WatchedToggle
-                          watched={episodeProgress(episode)?.watched ?? false}
-                          title={epTitle}
-                          onChange={(watched) => void setWatched(channel.id, episode.id, watched)}
-                        />
+                        {inLibrary && (
+                          <WatchedToggle
+                            watched={episodeProgress(episode)?.watched ?? false}
+                            title={epTitle}
+                            onChange={(watched) => void setWatched(channel.id, episode.id, watched)}
+                          />
+                        )}
                         <button
                           type="button"
                           aria-label={`Play ${epTitle}`}
