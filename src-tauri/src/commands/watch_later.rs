@@ -128,11 +128,29 @@ impl CurrentList {
     }
 }
 
-/// The profile's list as it stands now, with what changed stored: titles that
-/// proved to be another film or the same one, and those that arrived. Mostly
-/// nothing has, so the write lock is only taken when there is something to
-/// store. What that is, is then decided from a new read under the lock.
-pub(crate) fn current_list(
+/// The profile's list for the background search, with titles that proved to be
+/// another film or the same one stored as such. It leaves those that arrived
+/// as they are: only the list the user sees turns a title new, or leaving it
+/// could mark one as seen that was never shown.
+pub(crate) fn settled_list(
+    conn: &Connection,
+    keys: &TitleKeys,
+    playlist_id: i64,
+) -> Result<CurrentList, AppError> {
+    let (stored, mut titles) = watch_later::list_settled(conn, playlist_id)?;
+    if titles != stored {
+        let tx = write_transaction(conn)?;
+        titles = watch_later::settle(&tx, playlist_id)?;
+        tx.commit()?;
+    }
+    CurrentList::compare(conn, keys, playlist_id, titles)
+}
+
+/// The profile's list for the user: settled, and with the titles that arrived
+/// turned new. Mostly nothing has changed, so the write lock is only taken
+/// when there is something to store. What that is, is then decided from a new
+/// read under the lock.
+fn current_list(
     conn: &Connection,
     keys: &TitleKeys,
     playlist_id: i64,

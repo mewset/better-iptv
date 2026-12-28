@@ -3,7 +3,7 @@
 //! waiting title's name are searched here, in the background.
 
 use crate::commands::tmdb::cache_key_for;
-use crate::commands::watch_later::{current_list, CurrentList};
+use crate::commands::watch_later::{settled_list, CurrentList};
 use crate::commands::with_db;
 use crate::db::models::{LibraryChannel, TmdbKey, TmdbRow};
 use crate::db::queries;
@@ -169,7 +169,7 @@ fn missing_titles(
         channels,
         rows,
         ids,
-    } = current_list(conn, keys, playlist_id)?;
+    } = settled_list(conn, keys, playlist_id)?;
     titles.retain(|t| t.tmdb_id.is_some() && !channels.contains_key(&t.id));
     Ok((!titles.is_empty()).then_some(Missing { titles, rows, ids }))
 }
@@ -202,8 +202,10 @@ where
             break;
         };
         if names.is_empty() {
-            // Its own name says that they were fetched
-            names.push(t.title.clone());
+            // Says that they were fetched. An empty name matches no row, unlike
+            // the title's own, which may be another film's until the details
+            // of a correction are in.
+            names.push(String::new());
         }
         t.alt_titles = names.clone();
         with_db(pool, move |conn| {
@@ -319,9 +321,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::watch_later::watch_later_items;
     use crate::db::models::Channel;
     use crate::db::mutations::{
-        create_channel, delete_playlist, set_setting, set_tmdb_manual, upsert_tmdb_search,
+        create_channel, delete_playlist, set_setting, set_tmdb_manual, upsert_tmdb_details,
+        upsert_tmdb_search,
     };
     use crate::db::schema::init_schema;
     use crate::db::test_helpers::{create_test_playlist, tmdb_row};
@@ -684,5 +688,63 @@ mod tests {
         assert!(missing_titles(&conn, &TitleKeys::default(), playlist_id)
             .unwrap()
             .is_none());
+    }
+
+    /// The user may leave the list before it was ever read with the film in it.
+    #[tokio::test]
+    async fn a_run_leaves_the_arrival_for_the_list_to_tell() {
+        let (pool, playlist_id) = pool();
+        let film = add_film(&pool, playlist_id, "Heat");
+        save(&pool, playlist_id, Some(949), "Heat");
+        set_tmdb_manual(&pool.get().unwrap(), &key("heat"), Some(949), SAVED).unwrap();
+
+        assert_eq!(run(&pool, playlist_id, 99).await, (vec![], false));
+        let conn = pool.get().unwrap();
+        watch_later::mark_seen(&conn, playlist_id).unwrap();
+        let items = watch_later_items(&conn, &TitleKeys::default(), playlist_id).unwrap();
+        assert_eq!(items[0].saved.state, SavedState::New);
+        assert_eq!(items[0].channel_ids, [film]);
+    }
+
+    /// The title still has the name of the film it was before a correction.
+    #[tokio::test]
+    async fn a_title_without_translations_is_asked_about_once_and_leaves_no_name() {
+        let (pool, playlist_id) = pool();
+        let t = SavedTitle {
+            lib_key: Some(key("heat")),
+            ..waiting(playlist_id, Some(1), "The wrong Heat")
+        };
+        insert(&pool, &t);
+        let conn = pool.get().unwrap();
+        set_tmdb_manual(&conn, &key("heat"), Some(949), SAVED).unwrap();
+        drop(conn);
+        let asked = RefCell::new(Vec::new());
+        let session = Arc::new(TmdbSession::default());
+        let run = || {
+            match_titles(
+                &pool,
+                &session,
+                playlist_id,
+                |_, id| {
+                    asked.borrow_mut().push(id);
+                    async { Ok(Some(Vec::new())) }
+                },
+                |job| async move { panic!("searched {job:?}") },
+            )
+        };
+        run().await.unwrap();
+
+        // The right film's details arrive, and rows under the old name and none
+        let details = TmdbRow {
+            title: Some("Heat".into()),
+            manual: true,
+            ..tmdb_row(&key("heat"), Some(949), SAVED)
+        };
+        upsert_tmdb_details(&pool.get().unwrap(), &details).unwrap();
+        for name in ["The wrong Heat", "???"] {
+            add_film(&pool, playlist_id, name);
+        }
+        run().await.unwrap();
+        assert_eq!(asked.into_inner(), [949]);
     }
 }
