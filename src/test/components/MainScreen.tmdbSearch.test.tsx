@@ -1,0 +1,371 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, fireEvent, screen, within } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
+import MainScreen from '../../components/MainScreen';
+import { usePlayerStore } from '../../stores/player-store';
+import { useEpgStore } from '../../stores/epg-store';
+import { useWatchLaterStore } from '../../stores/watch-later-store';
+import type { TitleHit, WatchLaterItem } from '../../lib/tauri';
+import type { Channel, Playlist } from '../../types';
+import { renderSettled } from '../renderSettled';
+import { savedItem, titleHit, waitingItem } from '../watchLaterFixtures';
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: ({ count }: { count: number }) => ({
+    getVirtualItems: () =>
+      Array.from({ length: count }, (_, index) => ({ index, key: index, start: index * 300 })),
+    getTotalSize: () => count * 300,
+    measureElement: () => {},
+    measure: () => {},
+    range: count > 0 ? { startIndex: 0, endIndex: count - 1 } : null,
+  }),
+}));
+
+const home: Playlist = { id: 1, name: 'Home', url: 'http://home.example', auto_refresh: false };
+
+const channel = (
+  id: number,
+  name: string,
+  content_type: Channel['content_type'] = 'vod',
+  group_name = 'G'
+): Channel => ({ id, name, group_name, content_type, is_favorite: false });
+
+const library = [
+  channel(1, 'SVT1', 'live'),
+  channel(10, 'Shrek'),
+  channel(11, 'Shrek 2'),
+  channel(20, 'Sagan om ringen'),
+  channel(21, 'Sagan om ringen 4K'),
+  channel(30, 'Shrek stories', 'series'),
+];
+
+/** What TMDB finds, for any query. */
+let movies: TitleHit[] = [];
+let series: TitleHit[] = [];
+let enabled = true;
+let fails = false;
+let saved: WatchLaterItem[] = [];
+
+const mockedInvoke = vi.mocked(invoke);
+const calls = (cmd: string) => mockedInvoke.mock.calls.filter(([c]) => c === cmd);
+
+function setupInvoke() {
+  mockedInvoke.mockReset();
+  mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+    switch (cmd) {
+      case 'search_tmdb_titles':
+        if (fails) throw new Error('no answer');
+        return enabled ? { enabled, movies, series } : { enabled, movies: [], series: [] };
+      case 'get_watch_later':
+        return saved.map((i) => ({ ...i }));
+      case 'save_title_for_later': {
+        const { hit } = args as { hit: TitleHit };
+        saved = [waitingItem(9, hit.title, { tmdb_id: hit.tmdb_id })];
+        return null;
+      }
+      case 'remove_from_watch_later':
+        saved = [];
+        return null;
+      case 'get_channel_groups':
+        return { pinned: [], others: [] };
+      case 'get_stale_playlist_ids':
+      case 'get_tmdb_cards':
+        return [];
+      case 'get_epg_now_next':
+      case 'get_epg_guide':
+        return {};
+      case 'get_epg_guide_keys':
+        return [];
+      case 'get_parental_settings': {
+        const s = usePlayerStore.getState();
+        return {
+          enabled: s.parentalEnabled,
+          has_pin: s.parentalEnabled,
+          blocked_channels: [...s.blockedChannelIds],
+          blocked_categories: s.blockedCategories,
+          visibility: s.parentalVisibility,
+          auto_detect: s.parentalAutoDetect,
+        };
+      }
+      case 'get_blocked_channels':
+        return [...usePlayerStore.getState().blockedChannelIds];
+      default:
+        return null;
+    }
+  });
+}
+
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+/** Types a query and stops before TMDB is asked. */
+const type = async (value: string) => {
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value } });
+  await wait(50);
+};
+const answer = () => wait(500);
+const search = async (value: string) => {
+  await renderSettled(<MainScreen />);
+  await type(value);
+  await answer();
+};
+
+const cards = () =>
+  screen.queryAllByRole('gridcell').map((cell) => cell.querySelector('.line-clamp-2')?.textContent);
+const section = () => screen.queryByRole('region', { name: 'Not in library' });
+const missing = () =>
+  within(section()!)
+    .getAllByRole('listitem')
+    .map((li) => li.querySelector('.line-clamp-2.text-text-muted')?.textContent);
+const tabs = () =>
+  within(screen.getByRole('group', { name: 'Result types' }))
+    .getAllByRole('button')
+    .filter((b) => b.hasAttribute('aria-pressed'));
+const tabNames = () => tabs().map((b) => b.textContent);
+const activeTab = () => tabs().find((b) => b.getAttribute('aria-pressed') === 'true')?.textContent;
+const chooseTab = (name: RegExp) =>
+  fireEvent.click(tabs().find((b) => name.test(b.textContent ?? ''))!);
+
+describe('MainScreen: TMDB titles in the search', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    globalThis.Element.prototype.scrollIntoView = vi.fn();
+    movies = [titleHit(500, 'Shrek 5')];
+    series = [];
+    enabled = true;
+    fails = false;
+    saved = [];
+    useEpgStore.setState(useEpgStore.getInitialState(), true);
+    useWatchLaterStore.setState(useWatchLaterStore.getInitialState(), true);
+    usePlayerStore.setState({
+      playlists: [home],
+      activeProfileId: 1,
+      currentPlaylist: home,
+      contentTypeFilter: 'vod',
+      categoryFilter: null,
+      searchQuery: '',
+      isPlaying: false,
+      currentChannel: null,
+      tmdbStatus: null,
+      tmdbCards: new Map(),
+      toast: null,
+      parentalEnabled: false,
+      parentalUnlocked: false,
+      blockedChannelIds: new Set(),
+      blockedCategories: [],
+      parentalVisibility: 'hide',
+      parentalAutoDetect: false,
+    });
+    usePlayerStore.getState().setChannels(library);
+    setupInvoke();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('shows the library’s results at once and TMDB’s below them later', async () => {
+    await renderSettled(<MainScreen />);
+    await type('shrek');
+    expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+    expect(screen.getByText('Searching TMDB…')).toBeInTheDocument();
+    expect(calls('search_tmdb_titles')).toHaveLength(0);
+
+    await answer();
+    expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+    expect(missing()).toEqual(['Shrek 5']);
+    expect(screen.getByText('3 results in your library for “shrek”')).toBeInTheDocument();
+  });
+
+  it('counts what is further down and goes there', async () => {
+    movies = [titleHit(500, 'Shrek 5'), titleHit(501, 'Shrek the Halls')];
+    series = [titleHit(502, 'Shrek show', { content_type: 'series' })];
+    await search('shrek');
+    fireEvent.click(screen.getByRole('button', { name: '2 more not in library' }));
+    expect(globalThis.Element.prototype.scrollIntoView).toHaveBeenCalled();
+    // From here Tab reaches the titles' buttons
+    expect(document.activeElement).toContainElement(section());
+
+    chooseTab(/Series/);
+    expect(missing()).toEqual(['Shrek show']);
+    expect(screen.getByRole('button', { name: '1 more not in library' })).toBeInTheDocument();
+  });
+
+  it('keeps the library’s results when TMDB does not answer, and asks again', async () => {
+    fails = true;
+    await search('shrek');
+    expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+    expect(screen.getByText(/Couldn’t reach TMDB/)).toBeInTheDocument();
+
+    fails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await answer();
+    expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+    expect(missing()).toEqual(['Shrek 5']);
+  });
+
+  it('says No matches only once TMDB has answered', async () => {
+    movies = [];
+    await renderSettled(<MainScreen />);
+    await type('zzqx');
+    expect(screen.queryByText(/No matches/)).toBeNull();
+    await answer();
+    expect(screen.getByText(/No matches for/)).toBeInTheDocument();
+    expect(screen.queryByText(/Turn on TMDB/)).toBeNull();
+  });
+
+  it('does not call it No matches when TMDB could not be asked', async () => {
+    fails = true;
+    await search('zzqx');
+    expect(screen.queryByText(/No matches/)).toBeNull();
+    expect(screen.getByText(/Couldn’t reach TMDB/)).toBeInTheDocument();
+  });
+
+  it('shows nothing of TMDB while it is off, but the hint when nothing matches', async () => {
+    enabled = false;
+    await search('shrek');
+    expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+    expect(section()).toBeNull();
+    expect(screen.queryByText(/TMDB/)).toBeNull();
+
+    await type('zzqx');
+    await answer();
+    expect(screen.getByText(/No matches for/)).toBeInTheDocument();
+    expect(
+      screen.getByText('Turn on TMDB in Settings to save titles your provider doesn’t have.')
+    ).toBeInTheDocument();
+  });
+
+  it('does not show a title the library has as missing', async () => {
+    movies = [titleHit(400, 'Shrek', { channel_ids: [10] }), titleHit(500, 'Shrek 5')];
+    await search('shrek');
+    expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+    expect(missing()).toEqual(['Shrek 5']);
+  });
+
+  it('adds a film the library has under another name, once, with the usual version', async () => {
+    movies = [titleHit(120, 'The Lord of the Rings', { channel_ids: [21, 20] })];
+    await search('lord of the rings');
+    expect(cards()).toEqual(['Sagan om ringen']);
+    expect(section()).toBeNull();
+    expect(tabNames()).toEqual(['Movies1']);
+    expect(
+      screen.getByText('1 result in your library for “lord of the rings”')
+    ).toBeInTheDocument();
+  });
+
+  it('leaves a blocked film out altogether when blocked channels are hidden', async () => {
+    movies = [titleHit(120, 'The Lord of the Rings', { channel_ids: [20] })];
+    usePlayerStore.setState({ parentalEnabled: true, blockedChannelIds: new Set([20]) });
+    await search('lord of the rings');
+    expect(cards()).toEqual([]);
+    expect(section()).toBeNull();
+    expect(screen.getByText(/No matches for/)).toBeInTheDocument();
+  });
+
+  it('adds a blocked film locked when blocked channels show a lock', async () => {
+    movies = [titleHit(120, 'The Lord of the Rings', { channel_ids: [20] })];
+    usePlayerStore.setState({
+      parentalEnabled: true,
+      parentalVisibility: 'lock',
+      blockedChannelIds: new Set([20]),
+    });
+    await search('lord of the rings');
+    expect(screen.getByRole('button', { name: /Unlock Sagan om ringen/ })).toBeInTheDocument();
+  });
+
+  it('adds no film from outside the category the search runs in', async () => {
+    movies = [titleHit(120, 'The Lord of the Rings', { channel_ids: [20] })];
+    usePlayerStore.setState({ categoryFilter: 'Other' });
+    await search('lord of the rings');
+    expect(cards()).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Search everything' })).toBeInTheDocument();
+    expect(section()).toBeNull();
+  });
+
+  it('still offers to search everything when TMDB does not answer', async () => {
+    fails = true;
+    usePlayerStore.setState({ categoryFilter: 'Other' });
+    await search('shrek');
+    expect(screen.getByRole('button', { name: 'Search everything' })).toBeInTheDocument();
+    expect(screen.getByText(/Couldn’t reach TMDB/)).toBeInTheDocument();
+  });
+
+  it('drops adult titles', async () => {
+    movies = [titleHit(1, 'Shrek XXX'), titleHit(500, 'Shrek 5')];
+    await search('shrek');
+    expect(missing()).toEqual(['Shrek 5']);
+  });
+
+  it('opens Live TV for a search only channels match, and stays there', async () => {
+    movies = [titleHit(1, 'SVT1 the movie'), titleHit(120, 'Ringen', { channel_ids: [20] })];
+    await renderSettled(<MainScreen />);
+    await type('svt1');
+    expect(activeTab()).toBe('Live TV1');
+    await answer();
+    expect(activeTab()).toBe('Live TV1');
+    expect(section()).toBeNull();
+    chooseTab(/Movies/);
+    expect(missing()).toEqual(['SVT1 the movie']);
+  });
+
+  it('lets TMDB choose the tab when the library has nothing, Movies first', async () => {
+    series = [titleHit(7, 'Dune: Prophecy', { content_type: 'series' })];
+    movies = [];
+    await search('dune');
+    expect(activeTab()).toBe('Series');
+    movies = [titleHit(8, 'Dune: Part Three')];
+    await type('dune ');
+    await type('dune p');
+    await answer();
+    expect(tabNames()).toEqual(['Movies', 'Series']);
+    expect(activeTab()).toBe('Movies');
+    // Nothing above the section to jump from
+    expect(screen.queryByRole('button', { name: /more not in library/ })).toBeNull();
+  });
+
+  it('keeps a chosen tab only TMDB fills while the next query is asked', async () => {
+    usePlayerStore.getState().setChannels(library.filter((c) => c.content_type !== 'series'));
+    series = [titleHit(7, 'Shrek show', { content_type: 'series' })];
+    await search('shre');
+    chooseTab(/Series/);
+    await type('shrek');
+    expect(activeTab()).toBe('Series');
+    await answer();
+    expect(activeTab()).toBe('Series');
+  });
+
+  it('saves a title and takes it off again', async () => {
+    await search('shrek');
+    fireEvent.click(screen.getByRole('button', { name: 'Add Shrek 5 to Watch later' }));
+    await wait(0);
+    expect(calls('save_title_for_later')[0][1]).toMatchObject({
+      playlistId: 1,
+      hit: { tmdb_id: 500, content_type: 'vod' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Shrek 5 from Watch later' }));
+    await wait(0);
+    expect(calls('remove_from_watch_later')[0][1]).toEqual({ id: 9 });
+    expect(screen.getByRole('button', { name: 'Add Shrek 5 to Watch later' })).toBeInTheDocument();
+  });
+
+  it('tells a saved film from a series with the same TMDB id', async () => {
+    saved = [waitingItem(9, 'Other', { tmdb_id: 500, content_type: 'series' })];
+    await search('shrek');
+    expect(screen.getByRole('button', { name: 'Add Shrek 5 to Watch later' })).toBeInTheDocument();
+  });
+
+  it('marks the saved titles of the library', async () => {
+    saved = [savedItem(1, 'Shrek', { channel_ids: [10] })];
+    await search('shrek');
+    expect(screen.getAllByTitle('In Watch later')).toHaveLength(1);
+  });
+
+  it('does not ask TMDB from the guide', async () => {
+    usePlayerStore.setState({ contentTypeFilter: 'guide' });
+    await renderSettled(<MainScreen />);
+    await type('svt');
+    await wait(2000);
+    expect(calls('search_tmdb_titles')).toHaveLength(0);
+  });
+});

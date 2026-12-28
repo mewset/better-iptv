@@ -359,7 +359,7 @@ describe('MainScreen: Home', () => {
 
     fireEvent.change(box, { target: { value: 'Title 3' } });
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Action movies' })).toBeNull());
-    expect(await screen.findByText('1 result')).toBeInTheDocument();
+    expect(await screen.findByText('1 result in your library')).toBeInTheDocument();
 
     // Escape empties the search: Home is back
     fireEvent.keyDown(document, { key: 'Escape' });

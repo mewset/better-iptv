@@ -3,11 +3,13 @@ import {
   isSavedVersion,
   pickVersion,
   readyTitles,
-  savedRows,
+  rowsById,
+  rowsUnderOtherNames,
   savedVersionIds,
 } from '../../lib/watchLater';
 import type { WatchLaterItem } from '../../lib/tauri';
 import type { Channel } from '../../types';
+import { titleHit } from '../watchLaterFixtures';
 
 const film = (id: number, name: string): Channel => ({
   id,
@@ -92,7 +94,7 @@ describe('the list against the library', () => {
     ...extra,
   });
   const rowsOf = (items: WatchLaterItem[]) =>
-    savedRows(new Map(items.flatMap((i) => i.channel_ids.map((id) => [id, i]))), channels);
+    rowsById(new Map(items.flatMap((i) => i.channel_ids.map((id) => [id, i]))), channels);
   const allowed = () => false;
 
   it('keeps only the rows the saved titles have', () => {
@@ -129,5 +131,34 @@ describe('the list against the library', () => {
       { channel: uhd, blocked: false },
     ]);
     expect(readyTitles(items, rows, () => true)).toMatchObject([{ channel: hdToo, blocked: true }]);
+  });
+});
+
+describe('rowsUnderOtherNames', () => {
+  type Rule = (channel: Channel) => boolean;
+  const none: Rule = () => false;
+  const all: Rule = () => true;
+  const join = (ids: number[], results: Channel[], shown = all, blocked = none) =>
+    rowsUnderOtherNames(
+      [titleHit(1, 'A', { channel_ids: ids }), titleHit(2, 'Not here')],
+      results,
+      channels,
+      shown,
+      blocked
+    ).map((c) => c.id);
+
+  it('adds the version that opens, and nothing for a title already found', () => {
+    expect(join([3, 7, 5], [])).toEqual([5]);
+    expect(join([3, 7, 5], [uhd])).toEqual([]);
+  });
+
+  it('takes an allowed version before a blocked one, and a blocked one before none', () => {
+    const only = (id: number) => (c: Channel) => c.id === id;
+    expect(join([3, 7, 5], [], all, only(5))).toEqual([7]);
+    expect(join([5], [], all, only(5))).toEqual([5]);
+  });
+
+  it('adds nothing the search is narrowed away from', () => {
+    expect(join([5], [], none)).toEqual([]);
   });
 });

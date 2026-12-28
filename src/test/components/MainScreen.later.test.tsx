@@ -299,7 +299,7 @@ describe('MainScreen: Watch later', () => {
     fireEvent.click(within(await ready()).getAllByRole('article')[0]);
     fireEvent.click(await screen.findByRole('button', { name: 'Back' }));
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'alien' } });
-    await screen.findByText(/1 result for/);
+    await screen.findByText(/1 result in your library for/);
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
     await ready();
     fireEvent.click(rail().getByRole('button', { name: 'Settings' }));

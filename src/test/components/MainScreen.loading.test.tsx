@@ -61,6 +61,8 @@ function setupInvoke() {
           visibility: 'hide',
           auto_detect: false,
         };
+      case 'search_tmdb_titles':
+        return { enabled: true, movies: [], series: [] };
       case 'get_tmdb_status':
         return {
           enabled: true,

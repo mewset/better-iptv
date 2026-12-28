@@ -1,6 +1,6 @@
 import type { Channel } from '../types';
 import { isFourK } from './fourK';
-import type { WatchLaterItem } from './tauri';
+import type { TitleHit, WatchLaterItem } from './tauri';
 
 /**
  * The version of a title that opens and plays: of the wanted kind (4K or
@@ -37,16 +37,16 @@ export function isSavedVersion(
 }
 
 /**
- * The library's rows of the saved titles, by channel id. The library, which
- * can be a hundred thousand rows, is read once here and not once per title.
+ * The library's rows with these ids. The library, which can be a hundred
+ * thousand rows, is read once here and not once per title.
  */
-export function savedRows(
-  byChannel: ReadonlyMap<number, WatchLaterItem>,
+export function rowsById(
+  ids: { readonly size: number; has: (id: number) => boolean },
   channels: Channel[]
 ): Map<number, Channel> {
   const rows = new Map<number, Channel>();
-  if (byChannel.size === 0) return rows;
-  for (const channel of channels) if (byChannel.has(channel.id)) rows.set(channel.id, channel);
+  if (ids.size === 0) return rows;
+  for (const channel of channels) if (ids.has(channel.id)) rows.set(channel.id, channel);
   return rows;
 }
 
@@ -101,4 +101,34 @@ export function readyTitles(
   }
   const isNew = (t: ReadyTitle) => t.item.state === 'new';
   return [...ready.filter(isNew), ...ready.filter((t) => !isNew(t))];
+}
+
+/**
+ * The rows a search missed because the library names the title differently:
+ * for each TMDB hit without a row among `results`, the version that opens.
+ * `isShown` is what else narrows the search (category, parental hiding); an
+ * allowed version goes before a blocked one, as in `readyTitles`.
+ */
+export function rowsUnderOtherNames(
+  hits: TitleHit[],
+  results: Channel[],
+  channels: Channel[],
+  isShown: (channel: Channel) => boolean,
+  isBlocked: (channel: Channel) => boolean
+): Channel[] {
+  const ids = new Set(hits.flatMap((hit) => hit.channel_ids));
+  const found = rowsById(ids, results);
+  const unfound = hits.filter((hit) => !hit.channel_ids.some((id) => found.has(id)));
+  const rows = rowsById(new Set(unfound.flatMap((hit) => hit.channel_ids)), channels);
+  const joined = new Set<Channel>();
+  for (const hit of unfound) {
+    const versions = hit.channel_ids.flatMap((id) => rows.get(id) ?? []).filter(isShown);
+    const opens =
+      pickVersion(
+        hit,
+        versions.filter((c) => !isBlocked(c))
+      ) ?? pickVersion(hit, versions);
+    if (opens) joined.add(opens);
+  }
+  return [...joined];
 }

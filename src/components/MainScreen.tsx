@@ -13,11 +13,13 @@ import {
   type FeaturedTitle,
   type CategoryGroups,
   type TmdbCard,
+  type TitleHit,
   type TmdbDetails,
   type WatchLaterItem,
 } from '../lib/tauri';
 import { CategoryBar } from './CategoryBar';
 import { SearchTypeTabs, SEARCH_TYPES, type SearchType } from './SearchTypeTabs';
+import { TmdbResults } from './TmdbResults';
 import { TitleSortMenu } from './TitleSortMenu';
 import { GuideView } from './GuideView';
 import { ChannelGridPlaceholder } from './ChannelGridPlaceholder';
@@ -55,7 +57,13 @@ import { guideAnswered, nowNextFor, useNowNext } from '../hooks/useNowNext';
 import { useNow } from '../hooks/useNow';
 import { startEpgEvents } from '../lib/epgEvents';
 import { startWatchLaterEvents } from '../lib/watchLaterEvents';
-import { readyTitles, savedRows, savedVersionIds, type ReadyTitle } from '../lib/watchLater';
+import {
+  readyTitles,
+  rowsById,
+  rowsUnderOtherNames,
+  savedVersionIds,
+  type ReadyTitle,
+} from '../lib/watchLater';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { useGridKeyboardNav } from '../hooks/useGridKeyboardNav';
 import { useChannelPlayback } from '../hooks/useChannelPlayback';
@@ -65,6 +73,7 @@ import { useChannelFilter } from '../hooks/useChannelFilter';
 import { useTitleRatings } from '../hooks/useTitleRatings';
 import { useUpdateCheck } from '../hooks/useUpdateCheck';
 import { useTmdbCards } from '../hooks/useTmdbCards';
+import { useTmdbTitleSearch } from '../hooks/useTmdbTitleSearch';
 import { useHomeRows } from '../hooks/useHomeRows';
 import type { HomeHeroItem, HomePickView, HomeRailSpec } from './HomeView';
 import { greeting } from '../lib/greeting';
@@ -113,7 +122,7 @@ const SECTION_COUNT_NOUNS: Record<Exclude<Section, 'guide' | 'home'>, [string, s
   favorites: ['favorite', 'favorites'],
   later: ['title', 'titles'],
 };
-const RESULT_NOUNS: [string, string] = ['result', 'results'];
+const RESULT_NOUNS: [string, string] = ['result in your library', 'results in your library'];
 
 function countLabel(n: number, [one, many]: [string, string]): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -136,6 +145,13 @@ const NO_CHANNELS: Channel[] = [];
 /** The same for the Watch later page. */
 const NO_READY: ReadyTitle[] = [];
 const NO_WAITING: WatchLaterItem[] = [];
+/** The same for the search. */
+const NO_HITS: TitleHit[] = [];
+/** The line a poster's title takes under it; a second line is measured. */
+const POSTER_TITLE_HEIGHT = 22;
+/** Which title a saved one or a TMDB hit is: films and series have ids of their own. */
+const tmdbKey = (title: { content_type: string; tmdb_id: number | null }) =>
+  `${title.content_type}:${title.tmdb_id}`;
 /** Titles outside the library have no page yet. */
 const openMissing = () => {};
 
@@ -179,30 +195,6 @@ export default function MainScreen() {
   // time (SearchTypeTabs) so each gets its own card: posters for Movies and
   // Series, channel cards for Live TV. The guide keeps its own live search.
   const searching = trimmedQuery !== '' && contentTypeFilter !== 'guide';
-  const searchCounts = useMemo(() => {
-    const counts: Record<SearchType, number> = { vod: 0, series: 0, live: 0 };
-    if (!searching) return counts;
-    for (const c of searchResults) counts[c.content_type] += 1;
-    return counts;
-  }, [searching, searchResults]);
-  const [chosenSearchType, setChosenSearchType] = useState<SearchType | null>(null);
-  useEffect(() => {
-    if (!searching) setChosenSearchType(null);
-  }, [searching]);
-  // The chosen tab while it has results; else the section's own type; else
-  // the type with the most results.
-  const searchType = useMemo((): SearchType => {
-    if (chosenSearchType && searchCounts[chosenSearchType] > 0) return chosenSearchType;
-    const own = SEARCH_TYPES.find((t) => t.type === contentTypeFilter)?.type;
-    if (own && searchCounts[own] > 0) return own;
-    return SEARCH_TYPES.reduce((best, t) =>
-      searchCounts[t.type] > searchCounts[best.type] ? t : best
-    ).type;
-  }, [chosenSearchType, searchCounts, contentTypeFilter]);
-  const filteredChannels = useMemo(
-    () => (searching ? searchResults.filter((c) => c.content_type === searchType) : searchResults),
-    [searching, searchResults, searchType]
-  );
   // "Highest rated" ranks by TMDB's vote-weighted rating and shows the votes;
   // a title TMDB only knows the year of has none to show
   const titleRatings = usePlayerStore((s) => s.titleRatings);
@@ -227,6 +219,109 @@ export default function MainScreen() {
   const parentalAutoDetect = usePlayerStore((s) => s.parentalAutoDetect);
   const parentalVisibility = usePlayerStore((s) => s.parentalVisibility);
   const loadParentalSettings = usePlayerStore((s) => s.loadParentalSettings);
+  const homeParental = useMemo(
+    () => ({
+      enabled: parentalEnabled,
+      autoDetect: parentalAutoDetect,
+      blockedIds: blockedChannelIds,
+      blockedCategories,
+      unlocked: parentalUnlocked,
+    }),
+    [parentalEnabled, parentalAutoDetect, blockedChannelIds, blockedCategories, parentalUnlocked]
+  );
+  const channelLoad = usePlayerStore((s) => s.channelLoad);
+  const retryChannels = usePlayerStore((s) => s.retryChannels);
+  const loadStatus = sectionLoadStatus(contentTypeFilter, trimmedQuery !== '', channelLoad);
+  const allChannels = usePlayerStore((s) => s.channels);
+
+  // What TMDB adds to a search. A title the library has under another name
+  // joins the results, at their end so that no card moves; the others are
+  // listed below them. The library itself is searched once per query and gone
+  // through once per answer, never per render.
+  const tmdbSearch = useTmdbTitleSearch(
+    searching && loadStatus === 'loaded' ? trimmedQuery : '',
+    currentPlaylist?.id ?? null
+  );
+  const tmdbHits = useMemo(
+    () => [...tmdbSearch.movies, ...tmdbSearch.series].filter((h) => !isAdultContent(h.title)),
+    [tmdbSearch.movies, tmdbSearch.series]
+  );
+  const missingHits = useMemo(() => tmdbHits.filter((h) => h.channel_ids.length === 0), [tmdbHits]);
+  const joinedRows = useMemo(() => {
+    const isBlocked = (c: Channel) => shouldBlockChannel(c, homeParental);
+    const rows = rowsUnderOtherNames(
+      tmdbHits,
+      searchResults,
+      allChannels,
+      (c) =>
+        (!categoryFilter || c.group_name === categoryFilter) &&
+        !(parentalVisibility === 'hide' && isBlocked(c)),
+      isBlocked
+    );
+    // Mostly none: the same array then, and nothing below is worked out again
+    return rows.length > 0 ? rows : NO_CHANNELS;
+  }, [tmdbHits, searchResults, allChannels, categoryFilter, homeParental, parentalVisibility]);
+
+  const [chosenSearchType, setChosenSearchType] = useState<SearchType | null>(null);
+  useEffect(() => {
+    if (!searching) setChosenSearchType(null);
+  }, [searching]);
+  /** What the library's own search found; `searchCounts` adds the joined rows. */
+  const foundCounts = useMemo(() => {
+    const counts: Record<SearchType, number> = { vod: 0, series: 0, live: 0 };
+    if (!searching) return counts;
+    for (const c of searchResults) counts[c.content_type] += 1;
+    return counts;
+  }, [searching, searchResults]);
+  const searchCounts = useMemo(() => {
+    const counts = { ...foundCounts };
+    for (const c of joinedRows) counts[c.content_type] += 1;
+    return counts;
+  }, [foundCounts, joinedRows]);
+  // A tab chosen for TMDB's titles stays while TMDB is asked about the next query
+  const asking = tmdbSearch.status === 'loading';
+  const tmdbTypes = useMemo(() => {
+    const types = new Set<SearchType>(missingHits.map((h) => h.content_type));
+    if (asking && chosenSearchType && chosenSearchType !== 'live') types.add(chosenSearchType);
+    return types;
+  }, [missingHits, asking, chosenSearchType]);
+  // The chosen tab while it has results; else the section's own type; else
+  // the type with the most results. TMDB, which answers later, has no say in
+  // that: only when the library found nothing at all does it choose.
+  const searchType = useMemo((): SearchType => {
+    const has = (type: SearchType) => searchCounts[type] > 0 || tmdbTypes.has(type);
+    if (chosenSearchType && has(chosenSearchType)) return chosenSearchType;
+    const own = SEARCH_TYPES.find((t) => t.type === contentTypeFilter)?.type;
+    if (own && foundCounts[own] > 0) return own;
+    const most = SEARCH_TYPES.reduce((best, t) =>
+      foundCounts[t.type] > foundCounts[best.type] ? t : best
+    ).type;
+    if (foundCounts[most] > 0) return most;
+    return SEARCH_TYPES.find((t) => has(t.type))?.type ?? 'vod';
+  }, [chosenSearchType, searchCounts, foundCounts, tmdbTypes, contentTypeFilter]);
+  const filteredChannels = useMemo(
+    () =>
+      searching
+        ? searchResults
+            .filter((c) => c.content_type === searchType)
+            .concat(joinedRows.filter((c) => c.content_type === searchType))
+        : searchResults,
+    [searching, searchResults, joinedRows, searchType]
+  );
+  // Live TV is searched in the library alone
+  const tmdbShown = searching && searchType !== 'live';
+  const shownHits = useMemo(
+    () => (tmdbShown ? missingHits.filter((h) => h.content_type === searchType) : NO_HITS),
+    [tmdbShown, missingHits, searchType]
+  );
+  // Without library results the section below speaks: what TMDB has, or that
+  // it is asked or did not answer. "No matches" is for when it has nothing
+  // either. In a category it is said whatever TMDB answers, since the button
+  // under it searches the rest of the library.
+  const leftToTmdb =
+    tmdbShown &&
+    filteredChannels.length === 0 &&
+    (asking || (!categoryFilter && (tmdbSearch.status === 'error' || shownHits.length > 0)));
 
   // TMDB status drives the Home gate: feature on, own key, background scan on.
   // The first status comes from the store (App fetched it during boot); this
@@ -313,9 +408,6 @@ export default function MainScreen() {
       ? 'poster'
       : 'live';
   const { columns, estimatedRowHeight, windowRows } = useResponsiveGrid(kind);
-  const channelLoad = usePlayerStore((s) => s.channelLoad);
-  const retryChannels = usePlayerStore((s) => s.retryChannels);
-  const loadStatus = sectionLoadStatus(contentTypeFilter, trimmedQuery !== '', channelLoad);
 
   // Boot (App.tsx) normally has the settings in before this mounts; this covers the
   // first-run Setup path, a remount, and a boot load that failed (which leaves the
@@ -409,16 +501,6 @@ export default function MainScreen() {
   // Same rule as the hero: `isAdultContent` regardless of the parental
   // settings, plus the parental block. The backend sends twelve per row; a
   // row under three is dropped.
-  const homeParental = useMemo(
-    () => ({
-      enabled: parentalEnabled,
-      autoDetect: parentalAutoDetect,
-      blockedIds: blockedChannelIds,
-      blockedCategories,
-      unlocked: parentalUnlocked,
-    }),
-    [parentalEnabled, parentalAutoDetect, blockedChannelIds, blockedCategories, parentalUnlocked]
-  );
   const homeVisibleRows = useMemo(() => {
     return homeRows
       .map((row) => ({
@@ -516,9 +598,8 @@ export default function MainScreen() {
   const laterFailed = useWatchLaterStore((s) => s.failed);
   const toggleWatchLater = useWatchLaterStore((s) => s.toggleChannel);
   const removeFromLater = useWatchLaterStore((s) => s.remove);
-  const allChannels = usePlayerStore((s) => s.channels);
   const laterRows = useMemo(
-    () => savedRows(laterByChannel, allChannels),
+    () => rowsById(laterByChannel, allChannels),
     [laterByChannel, allChannels]
   );
   const savedForLaterIds = useMemo(
@@ -735,7 +816,10 @@ export default function MainScreen() {
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => parentRef.current,
-    estimateSize: (index) => (showHero && index === 0 ? 340 + 20 : estimatedRowHeight),
+    estimateSize: (index) =>
+      showHero && index === 0
+        ? 340 + 20
+        : estimatedRowHeight + (tmdbShown ? POSTER_TITLE_HEIGHT : 0),
     // One row above and below the view: every mounted card costs render and layout time on
     // the first frame and on every list switch. The guide and TMDB look-ahead is separate
     // (LOOKAHEAD_ROWS), so this only has to cover scrolling.
@@ -751,7 +835,9 @@ export default function MainScreen() {
   // sizes no longer apply. Force a remeasure so the new kind's rows don't
   // inherit the previous kind's cached heights. Showing/hiding the hero shifts
   // every card row's index by one, which needs the same remeasure.
-  useEffect(() => {
+  // Before paint: the browser reports the new rows' real heights right after
+  // layout, and a later `measure()` would throw those away for good.
+  useLayoutEffect(() => {
     rowVirtualizer.measure();
   }, [kind, columns, showHero, rowVirtualizer]);
 
@@ -1218,6 +1304,32 @@ export default function MainScreen() {
     [removeFromLater]
   );
 
+  // TMDB's titles below the search results. The backend keeps the ids of
+  // saved titles current, so a corrected match shows here too.
+  const savedTmdbTitles = useMemo(
+    () => new Map(laterItems.filter((i) => i.tmdb_id !== null).map((i) => [tmdbKey(i), i])),
+    [laterItems]
+  );
+  const isSavedHit = useCallback(
+    (hit: TitleHit) => savedTmdbTitles.has(tmdbKey(hit)),
+    [savedTmdbTitles]
+  );
+  const saveForLater = useWatchLaterStore((s) => s.saveTitle);
+  const toggleHit = useCallback(
+    (hit: TitleHit) => {
+      const item = savedTmdbTitles.get(tmdbKey(hit));
+      void (item ? removeFromLater(item) : saveForLater(hit));
+    },
+    [savedTmdbTitles, removeFromLater, saveForLater]
+  );
+  // The focus goes along, so Tab carries on with the titles' own buttons
+  // instead of the results that were skipped.
+  const tmdbResultsRef = useRef<HTMLDivElement>(null);
+  const showTmdbResults = useCallback(() => {
+    tmdbResultsRef.current?.scrollIntoView({ block: 'start' });
+    tmdbResultsRef.current?.focus({ preventScroll: true });
+  }, []);
+
   // The search box is part of browsing, Home included: a search there shows
   // its results in Home's place, and emptying it brings Home back.
   const searchShown = view === 'browse';
@@ -1336,7 +1448,7 @@ export default function MainScreen() {
           ? // No count until the list is whole; the nbsp keeps the line's height
             '\u00A0'
           : countLabel(
-              searching ? searchResults.length : filteredChannels.length,
+              searching ? searchResults.length + joinedRows.length : filteredChannels.length,
               trimmedQuery || contentTypeFilter === 'home'
                 ? RESULT_NOUNS
                 : SECTION_COUNT_NOUNS[contentTypeFilter]
@@ -1524,6 +1636,9 @@ export default function MainScreen() {
                   counts={searchCounts}
                   active={searchType}
                   onSelect={setChosenSearchType}
+                  alsoShow={tmdbTypes}
+                  more={filteredChannels.length > 0 ? shownHits.length : 0}
+                  onShowMore={showTmdbResults}
                 />
               ) : (
                 <>
@@ -1552,7 +1667,7 @@ export default function MainScreen() {
                 <ChannelGridPlaceholder kind={kind} columns={columns} rows={windowRows} />
               ) : loadStatus === 'error' ? (
                 <ChannelLoadError onRetry={retryChannels} />
-              ) : filteredChannels.length === 0 ? (
+              ) : leftToTmdb ? null : filteredChannels.length === 0 ? (
                 // The empty state names what narrows the list: the search,
                 // the category it ran inside, or a Favorites nobody filled.
                 <div className="flex flex-col items-center gap-3 py-16 text-center text-text-muted">
@@ -1571,6 +1686,11 @@ export default function MainScreen() {
                         >
                           Search everything
                         </button>
+                      )}
+                      {tmdbSearch.status === 'off' && (
+                        <p className="text-sm">
+                          Turn on TMDB in Settings to save titles your provider doesn’t have.
+                        </p>
                       )}
                     </>
                   ) : contentTypeFilter === 'favorites' ? (
@@ -1702,11 +1822,14 @@ export default function MainScreen() {
                                 {kind === 'poster' ? (
                                   <PosterCard
                                     channel={channel}
+                                    // Results are told apart by name, so without hover
+                                    title={searching ? channel.name : undefined}
                                     onOpen={handleOpenTitle}
                                     onPlay={handlePlayChannel}
                                     tmdb={tmdbCards.get(channel.id)}
                                     onToggleFavorite={toggleChannelFavorite}
                                     savedForLater={savedForLaterIds.has(channel.id)}
+                                    savedMark={searching && savedForLaterIds.has(channel.id)}
                                     onToggleWatchLater={toggleWatchLater}
                                     isBlocked={isChannelBlocked}
                                     parentalVisibility={parentalVisibility}
@@ -1739,6 +1862,26 @@ export default function MainScreen() {
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {/* Outside the virtualiser and the library's keyboard grid: at
+                  most ten cards, whose buttons are reached with Tab. */}
+              {tmdbShown && loadStatus === 'loaded' && (
+                <div
+                  ref={tmdbResultsRef}
+                  tabIndex={-1}
+                  className={`outline-none ${filteredChannels.length > 0 ? 'pt-5' : ''}`}
+                >
+                  <TmdbResults
+                    status={tmdbSearch.status}
+                    hits={shownHits}
+                    columns={columns}
+                    isSaved={isSavedHit}
+                    onToggle={toggleHit}
+                    onOpen={openMissing}
+                    onRetry={tmdbSearch.retry}
+                  />
                 </div>
               )}
             </div>
