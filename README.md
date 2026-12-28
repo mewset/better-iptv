@@ -140,6 +140,13 @@ Click **Import playlist**. Live TV, movies and series come in together. Pick a c
 
 - Press `/` and type. Channels, movies and series in one search, split into Live TV, Movies and Series
 - Accents don't matter: "tele" finds "Télé"
+- Movies and series your provider doesn't have show up too, further down, so you can save them for later
+
+### Watch later
+
+- Press the bookmark on a movie or series to save it. Every profile has its own list
+- Got a tip about something your provider doesn't have? Search for it and save it anyway. It waits in the list as **Not in library**, and you can play it from there once your playlist has it
+- A movie leaves the list when you have watched it
 
 ### And more
 
@@ -174,7 +181,7 @@ Posters and details from TMDB are on from the start and need no account. Under *
 - hide the cast on movie and series pages
 - turn off the filled-in channel logos
 
-When this is on, the app sends the names of your movies and series to TMDB to find them, and nothing else.
+When this is on, the app sends TMDB the names of your movies and series to find them, the ones you save in Watch later included, and what you type in the search box. Nothing else is sent.
 
 ---
 
@@ -207,7 +214,7 @@ These are all the connections the app makes:
 | ----------------------- | --------------------------------------------------------------- | -------------------------------------------------------------- |
 | Your provider           | Playlist, guide, streams                                        | Always                                                         |
 | Guide addresses you add | The guide                                                       | Every six hours while that guide is on                         |
-| TMDB                    | The names of your movies and series                             | While posters and details are on (default), never for live channels |
+| TMDB                    | The names of your movies and series, and what you type in the search box | While posters and details are on (default). Your channel list is never sent |
 | Better IPTV website     | A request for the shared TMDB key; only the app version is sent | Once a day while posters and details are on, never if you use your own key |
 | iptv-org                | A download of their public logo list; nothing about you is sent | At most once a week, can be turned off in Settings → Metadata  |
 | GitHub                  | A check for a new version                                       | Once a day, can be turned off in Settings → General            |
