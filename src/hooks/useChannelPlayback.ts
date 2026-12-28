@@ -135,29 +135,20 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
 
   // Watch progress: the backend saves it every few seconds while a film or
   // episode plays; reload it then, when playback starts or stops, and on a
-  // profile switch. Watch later follows it, since a watched film leaves that
-  // list.
+  // profile switch.
   const playlistId = usePlayerStore((s) => s.currentPlaylist?.id ?? null);
   const loadProgress = useProgressStore((s) => s.load);
-  const loadWatchLater = useWatchLaterStore((s) => s.load);
-  // The list of the profile that is left goes at once, not when the progress
-  // of the next one has loaded
-  useEffect(() => () => void loadWatchLater(null), [playlistId, loadWatchLater]);
   useEffect(() => {
-    let current = true;
-    const reload = async () => {
-      await loadProgress(playlistId);
-      // A later run of this effect, perhaps for another profile, loads its own
-      if (current) await loadWatchLater(playlistId);
-    };
-    void reload();
-    const interval =
-      isPlaying && playlistId !== null ? setInterval(() => void reload(), 15_000) : undefined;
-    return () => {
-      current = false;
-      clearInterval(interval);
-    };
-  }, [isPlaying, playlistId, loadProgress, loadWatchLater]);
+    void loadProgress(playlistId);
+    if (!isPlaying || playlistId === null) return;
+    const interval = setInterval(() => void loadProgress(playlistId), 15_000);
+    return () => clearInterval(interval);
+  }, [isPlaying, playlistId, loadProgress]);
+
+  // Watch later needs no polling: the backend says when it changes
+  // (`startWatchLaterEvents`)
+  const loadWatchLater = useWatchLaterStore((s) => s.load);
+  useEffect(() => void loadWatchLater(playlistId), [playlistId, loadWatchLater]);
 
   // Play a channel
   const play = useCallback(

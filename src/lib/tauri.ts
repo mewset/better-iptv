@@ -239,13 +239,16 @@ export async function getWatchProgress(playlistId: number): Promise<WatchProgres
   return await invoke('get_watch_progress', { playlistId });
 }
 
-/** Mark a film (no episode) or an episode watched, or forget its progress. */
+/**
+ * Mark a film (no episode) or an episode watched, or forget its progress.
+ * Answers with the film if the mark took it off Watch later.
+ */
 export async function setWatched(
   channelId: number,
   episodeId: string | null,
   watched: boolean
-): Promise<void> {
-  await invoke('set_watched', { channelId, episodeId, watched });
+): Promise<SavedTitle | null> {
+  return await invoke('set_watched', { channelId, episodeId, watched });
 }
 
 // ========== Watch later ==========
@@ -256,6 +259,9 @@ export const WATCH_LATER_CHANGED_EVENT = 'watch-later-changed';
 export interface WatchLaterChanged {
   playlist_id: number;
 }
+
+/** Playback finished a film on the list, which took it off. Payload: its `SavedTitle`. */
+export const WATCH_LATER_WATCHED_EVENT = 'watch-later-watched';
 
 /** What TMDB data is cached under: a normalised library title, its year (0 for none) and type. */
 export interface TmdbKey {

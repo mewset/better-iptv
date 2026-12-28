@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import { listen } from '@tauri-apps/api/event';
 import {
   getWatchLater,
   markWatchLaterSeen,
@@ -7,20 +6,15 @@ import {
   restoreToWatchLater,
   saveChannelForLater,
   saveTitleForLater,
-  WATCH_LATER_CHANGED_EVENT,
   type SavedTitle,
   type TitleHit,
-  type WatchLaterChanged,
   type WatchLaterItem,
 } from '../lib/tauri';
 import { isFourK } from '../lib/fourK';
 import { logger } from '../lib/logger';
-import { TMDB_CARD_EVENT, type TmdbCardEvent } from '../lib/tmdb';
 import { isSavedVersion } from '../lib/watchLater';
-import { progressKey } from '../lib/watchProgress';
 import type { Channel } from '../types';
-import { usePlayerStore } from './player-store';
-import { useProgressStore } from './progress-store';
+import { usePlayerStore, type ToastAction } from './player-store';
 
 /** The titles a profile has saved for later, and what it says when they change. */
 interface WatchLaterState {
@@ -32,8 +26,8 @@ interface WatchLaterState {
   /** Whether `items` is the profile's list, not the empty one before its first answer. */
   loaded: boolean;
   /**
-   * Reads the profile's list and tells what changed since the last read of
-   * the same profile. Never rejects.
+   * Reads the profile's list, and tells which titles arrived in the library
+   * since the last read of the same profile. Never rejects.
    */
   load: (playlistId: number | null) => Promise<void>;
   /**
@@ -45,6 +39,12 @@ interface WatchLaterState {
   /** Saves a TMDB title the library does not have. */
   saveTitle: (hit: TitleHit) => Promise<void>;
   remove: (item: WatchLaterItem) => Promise<void>;
+  /**
+   * The backend took a film off the list because it was watched. `unmark`
+   * takes back a mark set by hand, which Undo then does too; what playback
+   * recorded stays.
+   */
+  leftWatched: (title: SavedTitle, unmark?: () => Promise<void>) => Promise<void>;
   /** The list was left: its titles are no longer "New". */
   markSeen: () => Promise<void>;
 }
@@ -61,22 +61,41 @@ const NOTHING_LOADED = {
  */
 let latestRequest = 0;
 
-/** Titles whose removal is on its way to the backend, so a load that misses them stays quiet. */
-const removing = new Set<number>();
-
 function withItems(items: WatchLaterItem[]) {
   const byChannel = new Map<number, WatchLaterItem>();
   for (const item of items) for (const id of item.channel_ids) byChannel.set(id, item);
   return { items, byChannel, loaded: true };
 }
 
-function failed(err: unknown) {
+/** The profile on screen; the list may still be on its way to it after a switch. */
+const currentPlaylistId = () => usePlayerStore.getState().currentPlaylist?.id ?? null;
+
+/** Loads the list of the profile on screen, whichever that is by now. */
+export const reloadWatchLater = () => useWatchLaterStore.getState().load(currentPlaylistId());
+
+/** The last notice shown here, and the profile it is about. */
+let notice: { toast: unknown; playlistId: number | null } | null = null;
+
+/** Every notice here goes through this: one about another profile than the one on screen is dropped. */
+function notify(playlistId: number | null, message: string, action?: ToastAction) {
+  if (playlistId !== currentPlaylistId()) return;
+  usePlayerStore.getState().showToast(message, action);
+  notice = { toast: usePlayerStore.getState().toast, playlistId };
+}
+
+/** Takes down a notice about another profile than `playlistId`, if it is still showing. */
+function dropNoticeOfOthers(playlistId: number | null) {
+  const { toast, dismissToast } = usePlayerStore.getState();
+  if (toast && toast === notice?.toast && notice.playlistId !== playlistId) dismissToast();
+}
+
+function failed(playlistId: number | null, err: unknown) {
   logger.error('Failed to update Watch later:', err);
-  usePlayerStore.getState().showToast("Couldn't update Watch later.");
+  notify(playlistId, "Couldn't update Watch later.");
 }
 
 /** The stored half of an item, which is all the backend takes back. */
-function savedTitle(item: WatchLaterItem): SavedTitle {
+function savedTitle(item: SavedTitle): SavedTitle {
   return {
     id: item.id,
     playlist_id: item.playlist_id,
@@ -94,71 +113,43 @@ function savedTitle(item: WatchLaterItem): SavedTitle {
   };
 }
 
-/** The profile on screen; the list may still be on its way to it after a switch. */
-const currentPlaylistId = () => usePlayerStore.getState().currentPlaylist?.id ?? null;
-const reload = () => useWatchLaterStore.getState().load(currentPlaylistId());
-
-/** Undo of a removal. `markedId` is the film whose watched mark, set by hand, goes too. */
-async function restore(item: WatchLaterItem, markedId?: number): Promise<void> {
+/** Undo of a removal. */
+async function restore(title: SavedTitle, unmark?: () => Promise<void>): Promise<void> {
   try {
-    await restoreToWatchLater(savedTitle(item));
+    await restoreToWatchLater(savedTitle(title));
   } catch (err) {
-    failed(err);
+    failed(title.playlist_id, err);
     return;
   }
-  // This reloads the list as well
-  if (markedId !== undefined) await useProgressStore.getState().setWatched(markedId, null, false);
-  else await reload();
+  await unmark?.();
+  await reloadWatchLater();
 }
 
-/** Titles the library has now and did not have before. */
-function announceArrivals(before: WatchLaterState, items: WatchLaterItem[]) {
-  const known = new Set(before.items.filter((i) => i.state === 'new').map((i) => i.id));
-  const arrived = items.filter(
-    (i) =>
-      i.state === 'new' &&
-      !known.has(i.id) &&
-      // Two saved titles that proved to be one: the library had it already
-      !i.channel_ids.some((id) => before.byChannel.has(id))
-  );
+/** The backend has taken `title` off its list: so does this one, and says so with an Undo. */
+async function takenOff(title: SavedTitle, message: string, unmark?: () => Promise<void>) {
+  if (title.playlist_id !== currentPlaylistId()) return;
+  // Gone at once, and no load that started before the removal brings it back
+  latestRequest++;
+  const { items } = useWatchLaterStore.getState();
+  if (items.some((i) => i.id === title.id)) {
+    useWatchLaterStore.setState(withItems(items.filter((i) => i.id !== title.id)));
+  }
+  notify(title.playlist_id, message, {
+    label: 'Undo',
+    run: () => void restore(title, unmark),
+  });
+  await reloadWatchLater();
+}
+
+/** Titles that were waited for and that the library has now. */
+function announceArrivals(playlistId: number, before: WatchLaterItem[], items: WatchLaterItem[]) {
+  const waited = new Set(before.filter((i) => i.state === 'waiting').map((i) => i.id));
+  const arrived = items.filter((i) => i.state === 'new' && waited.has(i.id));
   if (arrived.length === 0) return;
   const others = arrived.length > 1 ? ` and ${arrived.length - 1} more` : '';
-  const { showToast, requestSection } = usePlayerStore.getState();
-  showToast(`Now in your library: ${arrived[0].title}${others}`, {
+  notify(playlistId, `Now in your library: ${arrived[0].title}${others}`, {
     label: 'Show',
-    run: () => requestSection('later'),
-  });
-}
-
-/** A film the backend took off the list because it was watched. */
-async function announceWatched(before: WatchLaterState, items: WatchLaterItem[]) {
-  const kept = new Set(items.map((i) => i.id));
-  // A row that another title has now was merged into it, not removed
-  const taken = new Set(items.flatMap((i) => i.channel_ids));
-  const gone = before.items.filter(
-    (i) =>
-      i.content_type === 'vod' &&
-      !kept.has(i.id) &&
-      !removing.has(i.id) &&
-      !i.channel_ids.some((id) => taken.has(id))
-  );
-  if (gone.length === 0) return;
-
-  // The progress held may be older than the list: any event reloads the list,
-  // while the progress follows every 15 s. Read now, it includes the mark
-  // that took the film off the list.
-  await useProgressStore.getState().load(before.playlistId);
-  if (useWatchLaterStore.getState().playlistId !== before.playlistId) return;
-  const { index, markedByHand } = useProgressStore.getState();
-  const watched = gone.find((i) =>
-    i.channel_ids.some((id) => index.byKey.get(progressKey(id))?.watched)
-  );
-  if (!watched) return;
-  // The version marked last is the one that took the film off the list
-  const markedId = [...markedByHand].filter((id) => watched.channel_ids.includes(id)).pop();
-  usePlayerStore.getState().showToast(`Watched. Removed ${watched.title} from Watch later`, {
-    label: 'Undo',
-    run: () => void restore(watched, markedId),
+    run: () => usePlayerStore.getState().requestSection('later'),
   });
 }
 
@@ -169,7 +160,10 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
   load: async (playlistId) => {
     const request = ++latestRequest;
     // Another profile's titles never show under this one
-    if (get().playlistId !== playlistId) set({ playlistId, ...NOTHING_LOADED });
+    if (get().playlistId !== playlistId) {
+      set({ playlistId, ...NOTHING_LOADED });
+      dropNoticeOfOthers(playlistId);
+    }
     if (playlistId === null) return;
     let items: WatchLaterItem[];
     try {
@@ -185,13 +179,12 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
     // re-renders for nothing. Both came from the same serializer.
     if (before.loaded && JSON.stringify(before.items) === JSON.stringify(items)) return;
     set(withItems(items));
-    if (!before.loaded) return;
-    announceArrivals(before, items);
-    await announceWatched(before, items);
+    announceArrivals(playlistId, before.items, items);
   },
 
   toggleChannel: async (channel) => {
     if (channel.content_type === 'live') return;
+    const playlistId = currentPlaylistId();
     const saved = get().byChannel.get(channel.id);
     if (saved && isSavedVersion(saved, channel, usePlayerStore.getState().channels)) {
       await get().remove(saved);
@@ -200,10 +193,10 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
     try {
       await saveChannelForLater(channel.id, isFourK(channel));
     } catch (err) {
-      failed(err);
+      failed(playlistId, err);
       return;
     }
-    await reload();
+    await reloadWatchLater();
   },
 
   saveTitle: async (hit) => {
@@ -220,34 +213,24 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
         poster_path,
       });
     } catch (err) {
-      failed(err);
+      failed(playlistId, err);
       return;
     }
-    await reload();
+    await reloadWatchLater();
   },
 
   remove: async (item) => {
-    if (removing.has(item.id)) return;
-    removing.add(item.id);
     try {
       await removeFromWatchLater(item.id);
-      // Gone at once, and no load that started before the removal brings it back
-      latestRequest++;
-      if (get().items.some((i) => i.id === item.id)) {
-        set(withItems(get().items.filter((i) => i.id !== item.id)));
-      }
-      usePlayerStore.getState().showToast(`Removed ${item.title} from Watch later`, {
-        label: 'Undo',
-        run: () => void restore(item),
-      });
     } catch (err) {
-      failed(err);
+      failed(item.playlist_id, err);
       return;
-    } finally {
-      removing.delete(item.id);
     }
-    await reload();
+    await takenOff(item, `Removed ${item.title} from Watch later`);
   },
+
+  leftWatched: (title, unmark) =>
+    takenOff(title, `Watched. Removed ${title.title} from Watch later`, unmark),
 
   markSeen: async () => {
     const { playlistId, items } = get();
@@ -260,28 +243,9 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
       return;
     }
     if (get().playlistId !== playlistId) return;
-    // An older answer would call them new, and announce them, again
+    // An answer from before this would show them as new again
     latestRequest++;
     set(withItems(get().items.map((i) => (i.state === 'new' ? { ...i, state: 'seen' } : i))));
-    await reload();
+    await reloadWatchLater();
   },
 }));
-
-/**
- * Reloads the list when the backend says it changed, and when a TMDB match
- * may have found a title that is waited for. Returns its stop.
- */
-export function startWatchLaterEvents(): () => void {
-  const changed = listen<WatchLaterChanged>(WATCH_LATER_CHANGED_EVENT, ({ payload }) => {
-    if (payload.playlist_id === currentPlaylistId()) void reload();
-  });
-  const matched = listen<TmdbCardEvent>(TMDB_CARD_EVENT, ({ payload }) => {
-    const { items } = useWatchLaterStore.getState();
-    if (items.some((i) => i.state === 'waiting' && i.tmdb_id === payload.card.tmdb_id)) {
-      void reload();
-    }
-  });
-  return () => {
-    for (const listener of [changed, matched]) void listener.then((unlisten) => unlisten());
-  };
-}

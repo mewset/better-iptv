@@ -45,13 +45,14 @@ import { dockQueue, queueFrom } from '../lib/seriesQueue';
 import { cleanEpisodeTitle } from '../lib/episodeTitle';
 import { finaleOf, nextUp } from '../lib/watchProgress';
 import { useProgressStore } from '../stores/progress-store';
-import { startWatchLaterEvents, useWatchLaterStore } from '../stores/watch-later-store';
+import { reloadWatchLater } from '../stores/watch-later-store';
 import { logger } from '../lib/logger';
 import { reloadAfterPlaylistRefresh } from '../lib/afterPlaylistRefresh';
 import { useResponsiveGrid, getGridClasses } from '../hooks/useResponsiveGrid';
 import { guideAnswered, nowNextFor, useNowNext } from '../hooks/useNowNext';
 import { useNow } from '../hooks/useNow';
 import { startEpgEvents } from '../lib/epgEvents';
+import { startWatchLaterEvents } from '../lib/watchLaterEvents';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { useGridKeyboardNav } from '../hooks/useGridKeyboardNav';
 import { useChannelPlayback } from '../hooks/useChannelPlayback';
@@ -1606,7 +1607,7 @@ export default function MainScreen() {
         onMatched={(details) => {
           setMatchOverride(details);
           // Watch later follows the corrected match
-          void useWatchLaterStore.getState().load(currentPlaylistId);
+          void reloadWatchLater();
         }}
       />
 

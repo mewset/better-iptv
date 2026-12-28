@@ -10,9 +10,7 @@ import {
   playerState,
   stopPlayback,
   getWatchLater,
-  getWatchProgress,
   type WatchLaterItem,
-  type WatchProgress,
 } from '../../lib/tauri';
 import { useNowPlayingStore } from '../../stores/now-playing-store';
 import { resetPlaybackGuard } from '../../lib/playGuard';
@@ -454,14 +452,12 @@ describe('useChannelPlayback sends ids and episodes, never stream URLs', () => {
 
 describe('useChannelPlayback and Watch later', () => {
   const profile = (id: number): Playlist => ({ id, name: `P${id}`, auto_refresh: false });
-  const items = () => useWatchLaterStore.getState().items;
 
   beforeEach(() => {
-    vi.mocked(getWatchLater).mockReset().mockResolvedValue([]);
-    vi.mocked(getWatchProgress).mockReset().mockResolvedValue([]);
-    vi.mocked(getPlaybackStatus).mockResolvedValue({ playing: true, failure: null });
+    vi.mocked(getWatchLater)
+      .mockReset()
+      .mockResolvedValue([{ id: 1, title: 'Dune', channel_ids: [10] } as WatchLaterItem]);
     useWatchLaterStore.setState(useWatchLaterStore.getInitialState(), true);
-    useProgressStore.setState(useProgressStore.getInitialState(), true);
     usePlayerStore.setState({
       currentPlaylist: profile(1),
       currentChannel: null,
@@ -471,52 +467,19 @@ describe('useChannelPlayback and Watch later', () => {
   afterEach(() => {
     // Before the store is reset, or the hook would follow it
     cleanup();
-    vi.useRealTimers();
     usePlayerStore.setState({ currentPlaylist: null, isPlaying: false });
   });
 
-  it('loads the list once the progress has loaded', async () => {
-    let answer: (entries: WatchProgress[]) => void = () => {};
-    vi.mocked(getWatchProgress).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  it('loads the list of the profile on screen, and only a switch loads it again', async () => {
     renderHook(() => useChannelPlayback());
     await act(async () => {});
-    expect(getWatchLater).not.toHaveBeenCalled();
-    await act(async () => answer([]));
-    expect(vi.mocked(getWatchLater).mock.calls).toEqual([[1]]);
-  });
-
-  it('reloads it while something plays, and when that stops', async () => {
-    vi.useFakeTimers();
-    usePlayerStore.setState({ isPlaying: true });
-    renderHook(() => useChannelPlayback());
-    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
-    expect(getWatchLater).toHaveBeenCalledTimes(2);
+    expect(useWatchLaterStore.getState().items).toHaveLength(1);
+    await act(async () => usePlayerStore.setState({ isPlaying: true }));
     await act(async () => usePlayerStore.setState({ isPlaying: false }));
-    expect(getWatchLater).toHaveBeenCalledTimes(3);
-    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
-    expect(getWatchLater).toHaveBeenCalledTimes(3);
-  });
+    expect(vi.mocked(getWatchLater).mock.calls).toEqual([[1]]);
 
-  it('drops the old list at a profile switch and never loads it again', async () => {
-    vi.mocked(getWatchLater).mockResolvedValue([
-      { id: 1, title: 'Dune', channel_ids: [10] } as WatchLaterItem,
-    ]);
-    renderHook(() => useChannelPlayback());
-    await act(async () => {});
-    expect(items()).toHaveLength(1);
-
-    const answers: Array<(entries: WatchProgress[]) => void> = [];
-    vi.mocked(getWatchProgress).mockImplementation(
-      () => new Promise((resolve) => answers.push(resolve))
-    );
-    vi.mocked(getWatchLater).mockClear();
+    vi.mocked(getWatchLater).mockReturnValue(new Promise(() => {}));
     await act(async () => usePlayerStore.setState({ currentPlaylist: profile(2) }));
-    expect(items()).toEqual([]);
-    await act(async () => usePlayerStore.setState({ currentPlaylist: profile(3) }));
-    // Profile 3 answers first; the late answer for 2 must not bring its list
-    await act(async () => answers[1]([]));
-    await act(async () => answers[0]([]));
-    expect(vi.mocked(getWatchLater).mock.calls).toEqual([[3]]);
-    expect(useWatchLaterStore.getState().playlistId).toBe(3);
+    expect(useWatchLaterStore.getState()).toMatchObject({ playlistId: 2, items: [] });
   });
 });

@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { startWatchLaterEvents, useWatchLaterStore } from '../../stores/watch-later-store';
+import { useWatchLaterStore } from '../../stores/watch-later-store';
+import { startWatchLaterEvents } from '../../lib/watchLaterEvents';
 import { usePlayerStore } from '../../stores/player-store';
 import { useProgressStore } from '../../stores/progress-store';
 import { reloadAfterPlaylistRefresh } from '../../lib/afterPlaylistRefresh';
-import type { TitleHit, WatchLaterItem, WatchProgress } from '../../lib/tauri';
+import type { SavedTitle, TitleHit, WatchLaterItem } from '../../lib/tauri';
 import type { Channel } from '../../types';
 
 const unlisten = vi.fn();
@@ -49,19 +50,16 @@ const film = (id: number, name = `Film ${id}`): Channel => ({
   is_favorite: false,
 });
 
-const watchedFilm = (channel_id: number): WatchProgress => ({
-  channel_id,
-  episode_id: '',
-  position_secs: 5000,
-  duration_secs: 5400,
-  watched: true,
-  updated_at: 1,
-  played_at: 1,
-});
+/** What the backend stores of an item, and sends when it takes the title off the list. */
+function stored(i: WatchLaterItem): SavedTitle {
+  const saved: Partial<WatchLaterItem> = { ...i };
+  delete saved.poster_url;
+  delete saved.channel_ids;
+  return saved as SavedTitle;
+}
 
 /** What the backend holds; the commands under test read and change it. */
 let list: WatchLaterItem[];
-let progress: WatchProgress[];
 /** Answers that replace the defaults below, per command. */
 let overrides: Record<string, (args: Record<string, unknown>) => unknown>;
 
@@ -70,6 +68,26 @@ const state = () => useWatchLaterStore.getState();
 const toast = () => usePlayerStore.getState().toast;
 const calls = (cmd: string) =>
   mockedInvoke.mock.calls.filter(([name]) => name === cmd).map(([, args]) => args);
+
+/** Puts another profile on screen, the way MainScreen follows a switch. */
+function switchTo(id: number) {
+  usePlayerStore.getState().setCurrentPlaylist({ id, name: `P${id}`, auto_refresh: false });
+  return load(id);
+}
+
+/** The handler registered for `event`, called with `payload`. */
+function emit(event: string, payload: unknown) {
+  const call = mockedListen.mock.calls.find(([name]) => name === event);
+  expect(call).toBeDefined();
+  (call![1] as (e: { payload: unknown }) => void)({ payload });
+}
+
+/** Holds every answer of `cmd` until the test gives it, in call order. */
+function hold(cmd: string) {
+  const answers: Array<(value?: unknown) => void> = [];
+  overrides[cmd] = () => new Promise((resolve) => answers.push(resolve));
+  return answers;
+}
 
 /** Holds every `get_watch_later` answer until the test gives it, in call order. */
 function holdLoads() {
@@ -80,7 +98,6 @@ function holdLoads() {
 
 beforeEach(async () => {
   list = [];
-  progress = [];
   overrides = {};
   mockedListen.mockClear();
   unlisten.mockClear();
@@ -92,7 +109,7 @@ beforeEach(async () => {
       case 'get_watch_later':
         return list.map((i) => ({ ...i }));
       case 'get_watch_progress':
-        return progress;
+        return [];
       case 'remove_from_watch_later':
         list = list.filter((i) => i.id !== a.id);
         return undefined;
@@ -192,128 +209,218 @@ describe('titles that arrived', () => {
     expect(toast()).toBeNull();
   });
 
+  it('says so for a waiting title that takes over the channel of another saved title', async () => {
+    list = [item(1, 'Dune', { channel_ids: [10] }), waiting(2, 'Dune: Part Two')];
+    await load(1);
+    list = [
+      item(1, 'Dune', { channel_ids: [] }),
+      item(2, 'Dune: Part Two', { state: 'new', channel_ids: [10] }),
+    ];
+    await load(1);
+    expect(toast()?.message).toBe('Now in your library: Dune: Part Two');
+  });
+
+  it('says nothing when the answer comes after the profile was left', async () => {
+    list = [waiting(1, 'Shrek 5')];
+    await load(1);
+    const answers = holdLoads();
+    const late = load(1);
+    // The profile is switched, and the list has not followed yet
+    usePlayerStore.getState().setCurrentPlaylist({ id: 2, name: 'P2', auto_refresh: false });
+    answers[0]([arrived(1, 'Shrek 5')]);
+    await late;
+    expect(toast()).toBeNull();
+  });
+
   it('says nothing on the first load, nor after a profile switch', async () => {
     list = [arrived(1, 'Shrek 5')];
     await load(1);
     expect(toast()).toBeNull();
     list = [arrived(2, 'Dune')];
-    await load(2);
-    expect(toast()).toBeNull();
-    list = [];
-    await load(1);
+    await switchTo(2);
     expect(toast()).toBeNull();
   });
 });
 
-describe('a watched film that left the list', () => {
-  const dune = item(1, 'Dune');
-
-  /** The film is watched in the backend, which drops it from the list. */
-  async function watchDune() {
-    list = [dune];
-    await load(1);
+describe('a film that left the list because it was watched', () => {
+  const dune = item(1, 'Dune', { channel_ids: [10, 11] });
+  const WATCHED = 'Watched. Removed Dune from Watch later';
+  const setWatched = useProgressStore.getInitialState().setWatched;
+  /** The backend takes the film off the list, as playback or a mark by hand makes it do. */
+  const takeOff = () => {
     list = [];
-    progress = [watchedFilm(10)];
-    await load(1);
-  }
+    return stored(dune);
+  };
 
-  it('is announced, also when the progress held was read before it was watched', async () => {
-    await watchDune();
-    expect(state().items).toEqual([]);
-    expect(toast()?.message).toBe('Watched. Removed Dune from Watch later');
-    expect(toast()?.action?.label).toBe('Undo');
-  });
-
-  it('comes back with Undo, which leaves a mark that playback set', async () => {
-    await watchDune();
-    list = [dune];
-    toast()!.action!.run();
-    await vi.waitFor(() => expect(state().items).toHaveLength(1));
-    const saved: Partial<WatchLaterItem> = { ...dune };
-    delete saved.poster_url;
-    delete saved.channel_ids;
-    expect(calls('restore_to_watch_later')).toEqual([{ saved }]);
-    expect(calls('set_watched')).toEqual([]);
-  });
-
-  it('is announced when it was marked by hand, and Undo takes the mark back', async () => {
+  beforeEach(async () => {
     list = [dune];
     await load(1);
-    overrides.set_watched = ({ watched }) => {
-      list = [];
-      progress = watched ? [watchedFilm(10)] : [];
-    };
-    await useProgressStore.getState().setWatched(10, null, true);
-    expect(toast()?.message).toBe('Watched. Removed Dune from Watch later');
-
+    startWatchLaterEvents();
     overrides.restore_to_watch_later = () => {
       list = [dune];
     };
-    overrides.set_watched = () => {
-      progress = [];
-    };
+  });
+
+  it('playback: goes at once, is announced, and the progress is read again', async () => {
+    const reads = calls('get_watch_progress').length;
+    emit('watch-later-watched', takeOff());
+    expect(state().items).toEqual([]);
+    expect(toast()?.message).toBe(WATCHED);
+    expect(toast()?.action?.label).toBe('Undo');
+    await vi.waitFor(() => expect(calls('get_watch_later')).toHaveLength(2));
+    expect(calls('get_watch_progress')).toHaveLength(reads + 1);
+  });
+
+  it('playback: Undo restores it and never touches the progress, whatever was marked before', async () => {
+    overrides.set_watched = () => null;
+    await setWatched(10, null, true);
+    emit('watch-later-watched', takeOff());
     toast()!.action!.run();
     await vi.waitFor(() => expect(state().items).toHaveLength(1));
+    expect(calls('restore_to_watch_later')).toEqual([{ saved: stored(dune) }]);
+    expect(calls('set_watched')).toHaveLength(1);
+  });
+
+  it('playback in another profile than the one on screen says and changes nothing', async () => {
+    const reads = calls('get_watch_progress').length;
+    emit('watch-later-watched', { ...stored(dune), id: 9, playlist_id: 2 });
+    await Promise.resolve();
+    expect(toast()).toBeNull();
+    expect(state().items).toHaveLength(1);
+    expect(calls('get_watch_later')).toHaveLength(1);
+    expect(calls('get_watch_progress')).toHaveLength(reads);
+  });
+
+  it('by hand: is announced, and Undo unmarks the channel just marked', async () => {
+    overrides.set_watched = ({ watched }) => (watched ? takeOff() : null);
+    await setWatched(11, null, true);
+    expect(state().items).toEqual([]);
+    expect(toast()?.message).toBe(WATCHED);
+    toast()!.action!.run();
+    await vi.waitFor(() => expect(state().items).toHaveLength(1));
+    expect(calls('restore_to_watch_later')).toEqual([{ saved: stored(dune) }]);
     expect(calls('set_watched')).toEqual([
-      { channelId: 10, episodeId: null, watched: true },
-      { channelId: 10, episodeId: null, watched: false },
+      { channelId: 11, episodeId: null, watched: true },
+      { channelId: 11, episodeId: null, watched: false },
     ]);
   });
 
-  it('is not taken for marked by hand once the mark was removed', async () => {
-    await useProgressStore.getState().setWatched(10, null, true);
-    await useProgressStore.getState().setWatched(10, null, false);
-    await watchDune();
-    toast()!.action!.run();
-    await vi.waitFor(() => expect(calls('restore_to_watch_later')).toHaveLength(1));
-    expect(calls('set_watched')).toHaveLength(2);
+  it('by hand: a mark that took nothing off the list says nothing', async () => {
+    overrides.set_watched = () => null;
+    await setWatched(10, null, true);
+    expect(toast()).toBeNull();
+    expect(state().items).toHaveLength(1);
   });
 
-  it('says so when Undo fails', async () => {
-    await watchDune();
+  it('by hand: an answer after a profile switch says nothing', async () => {
+    const answers = hold('set_watched');
+    const marking = setWatched(10, null, true);
+    await switchTo(2);
+    answers[0](stored(dune));
+    await marking;
+    expect(toast()).toBeNull();
+    expect(state().playlistId).toBe(2);
+  });
+
+  it('is announced when the progress cannot be read', async () => {
+    overrides.get_watch_progress = () => Promise.reject(new Error('locked'));
+    emit('watch-later-watched', takeOff());
+    await vi.waitFor(() => expect(calls('get_watch_later')).toHaveLength(2));
+    expect(toast()?.message).toBe(WATCHED);
+  });
+
+  it('stays after Undo, whatever a load that started before answers', async () => {
+    emit('watch-later-watched', takeOff());
+    await vi.waitFor(() => expect(calls('get_watch_later')).toHaveLength(2));
+    const answers = holdLoads();
+    const early = load(1);
+    toast()!.action!.run();
+    usePlayerStore.getState().dismissToast();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]([dune]);
+    await vi.waitFor(() => expect(state().items).toHaveLength(1));
+    answers[0]([]);
+    await early;
+    expect(state().items).toHaveLength(1);
+    expect(toast()).toBeNull();
+  });
+
+  it('says so when Undo fails, and leaves the mark', async () => {
+    overrides.set_watched = takeOff;
+    await setWatched(10, null, true);
     overrides.restore_to_watch_later = () => Promise.reject(new Error('locked'));
     toast()!.action!.run();
     await vi.waitFor(() => expect(toast()?.message).toBe(FAILED));
-  });
-
-  it('is not announced when it went away unwatched', async () => {
-    list = [dune];
-    await load(1);
-    list = [];
-    await load(1);
-    expect(state().items).toEqual([]);
-    expect(toast()).toBeNull();
-  });
-
-  it('is not announced for the profile that was left meanwhile', async () => {
-    list = [dune];
-    await load(1);
-    list = [];
-    let answer: (entries: WatchProgress[]) => void = () => {};
-    overrides.get_watch_progress = () => new Promise((resolve) => (answer = resolve));
-    const reload = load(1);
-    await vi.waitFor(() => expect(calls('get_watch_progress')).toHaveLength(2));
-    await load(2);
-    answer([watchedFilm(10)]);
-    await reload;
-    expect(toast()).toBeNull();
+    expect(calls('set_watched')).toHaveLength(1);
   });
 });
 
-it('a merge of two titles announces nothing', async () => {
-  progress = [watchedFilm(10)];
-  await useProgressStore.getState().load(1);
-  list = [item(2, 'Dune', { channel_ids: [10] }), waiting(1, 'Dune: Part One')];
+it('a title that disappears without a word from the backend, as in a merge, says nothing', async () => {
+  list = [item(2, 'Dune', { channel_ids: [10] }), item(1, 'Dune: Part One', { channel_ids: [] })];
   await load(1);
-  list = [item(1, 'Dune: Part One', { state: 'new', channel_ids: [10, 11] })];
+  list = [item(1, 'Dune: Part One', { channel_ids: [10] })];
   await load(1);
   expect(state().items).toHaveLength(1);
+  list = [];
+  await load(1);
+  expect(state().items).toEqual([]);
   expect(toast()).toBeNull();
+});
+
+describe('a notice and its profile', () => {
+  beforeEach(async () => {
+    list = [item(1, 'Dune')];
+    await load(1);
+  });
+
+  it('a switch takes down a Watch later notice', async () => {
+    await remove(state().items[0]);
+    expect(toast()).not.toBeNull();
+    await switchTo(2);
+    expect(toast()).toBeNull();
+  });
+
+  it('a switch leaves the notices of others', async () => {
+    await remove(state().items[0]);
+    usePlayerStore.getState().showToast("Couldn't play SVT1.");
+    await switchTo(2);
+    expect(toast()?.message).toBe("Couldn't play SVT1.");
+  });
+
+  it('a removal that finishes after a switch says nothing, and is told once back', async () => {
+    const answers = hold('remove_from_watch_later');
+    const late = remove(state().items[0]);
+    await switchTo(2);
+    answers[0]();
+    await late;
+    expect(toast()).toBeNull();
+    expect(state().playlistId).toBe(2);
+
+    // Away and back: the notice is about the list on screen again
+    await switchTo(1);
+    const later = remove(state().items[0]);
+    await switchTo(2);
+    await switchTo(1);
+    list = [];
+    answers[1]();
+    await later;
+    expect(state().items).toEqual([]);
+    expect(toast()?.message).toBe('Removed Dune from Watch later');
+  });
+
+  it('a failure that comes after a switch says nothing', async () => {
+    let fail: (err: Error) => void = () => {};
+    overrides.remove_from_watch_later = () => new Promise((_, reject) => (fail = reject));
+    const late = remove(state().items[0]);
+    await switchTo(2);
+    fail(new Error('locked'));
+    await late;
+    expect(toast()).toBeNull();
+  });
 });
 
 describe('removing a title', () => {
   it('says so once and Undo restores it', async () => {
-    progress = [watchedFilm(10)];
     const dune = item(1, 'Dune');
     list = [dune];
     await load(1);
@@ -342,24 +449,6 @@ describe('removing a title', () => {
     answers[1]([]);
     await removal;
     expect(state().items).toEqual([]);
-  });
-
-  it('is never called watched by a load that answers during it', async () => {
-    progress = [watchedFilm(10)];
-    list = [item(1, 'Dune')];
-    await load(1);
-    let done: () => void = () => {};
-    overrides.remove_from_watch_later = () => {
-      list = [];
-      return new Promise<void>((resolve) => (done = resolve));
-    };
-    const removal = remove(state().items[0]);
-    await load(1);
-    expect(state().items).toEqual([]);
-    expect(toast()).toBeNull();
-    done();
-    await removal;
-    expect(toast()?.message).toBe('Removed Dune from Watch later');
   });
 
   it('keeps the title and says so when it fails', async () => {
@@ -486,12 +575,6 @@ describe('markSeen', () => {
 });
 
 describe('what reloads the list', () => {
-  /** The handler registered for `event`, called with `payload`. */
-  function emit(event: string, payload: unknown) {
-    const call = mockedListen.mock.calls.find(([name]) => name === event);
-    expect(call).toBeDefined();
-    (call![1] as (e: { payload: unknown }) => void)({ payload });
-  }
   const loads = () => calls('get_watch_later').length;
 
   it('the backend saying it changed, for the profile on screen only', async () => {
@@ -502,7 +585,7 @@ describe('what reloads the list', () => {
     emit('watch-later-changed', { playlist_id: 1 });
     expect(loads()).toBe(2);
     stop();
-    await vi.waitFor(() => expect(unlisten).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(unlisten).toHaveBeenCalledTimes(3));
   });
 
   it('a TMDB match for a waiting title only', async () => {

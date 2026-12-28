@@ -231,8 +231,31 @@ describe('MainScreen opens the detail view', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Find on TMDB' }));
     const dialog = await screen.findByRole('dialog', { name: 'Find the right title' });
     await waitFor(() => expect(calls('get_watch_later')).toHaveLength(1));
-    fireEvent.click(await within(dialog).findByRole('button', { name: /not on TMDB/i }));
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Not on TMDB' }));
     await waitFor(() => expect(calls('get_watch_later')).toHaveLength(2));
+  });
+
+  it('a match that is stored after a profile switch reloads the list of the new profile', async () => {
+    setupInvoke(true);
+    let store: (details: typeof off) => void = () => {};
+    const base = mockedInvoke.getMockImplementation()!;
+    mockedInvoke.mockImplementation((cmd, args) =>
+      cmd === 'set_tmdb_match' ? new Promise((resolve) => (store = resolve)) : base(cmd, args)
+    );
+    render(<MainScreen />);
+    fireEvent.click((await screen.findAllByRole('article'))[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Find on TMDB' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Find the right title' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Not on TMDB' }));
+    await act(async () =>
+      usePlayerStore.getState().setCurrentPlaylist({ ...home, id: 2, name: 'Away' })
+    );
+    await act(async () => store(off));
+    expect(calls('get_watch_later').map(([, args]) => args)).toEqual([
+      { playlistId: 1 },
+      { playlistId: 2 },
+      { playlistId: 2 },
+    ]);
   });
 
   it('a section asked for by a toast opens over the detail view and clears the search', async () => {

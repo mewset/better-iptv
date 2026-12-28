@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   getWatchProgress,
   setWatched as setWatchedCommand,
+  type SavedTitle,
   type WatchProgress,
 } from '../lib/tauri';
 import { indexProgress, type ProgressIndex } from '../lib/watchProgress';
@@ -17,8 +18,6 @@ interface ProgressState {
   entries: WatchProgress[];
   index: ProgressIndex;
   load: (playlistId: number | null) => Promise<void>;
-  /** Films marked watched by hand in this session, the latest mark last. */
-  markedByHand: ReadonlySet<number>;
   setWatched: (channelId: number, episodeId: string | null, watched: boolean) => Promise<void>;
   /** Several episodes of one series at once (a season), with one reload. */
   setEpisodesWatched: (channelId: number, episodeIds: string[], watched: boolean) => Promise<void>;
@@ -66,7 +65,6 @@ export const useProgressStore = create<ProgressState>((set, get) => ({
   playlistId: null,
   entries: [],
   index: EMPTY,
-  markedByHand: new Set(),
   finales: loadFinales(),
   setFinale: (channelId, episodeId) => {
     if (episodeId === undefined || get().finales[channelId] === episodeId) return;
@@ -99,20 +97,18 @@ export const useProgressStore = create<ProgressState>((set, get) => ({
     }
   },
   setWatched: async (channelId, episodeId, watched) => {
+    let leftList: SavedTitle | null = null;
     try {
-      await setWatchedCommand(channelId, episodeId, watched);
-      if (episodeId === null) {
-        const marked = new Set(get().markedByHand);
-        marked.delete(channelId);
-        if (watched) marked.add(channelId);
-        set({ markedByHand: marked });
-      }
+      leftList = await setWatchedCommand(channelId, episodeId, watched);
     } catch (err) {
       logger.warn('Could not change the watched mark:', err);
     }
+    if (leftList) {
+      // Its Undo takes back this very mark
+      const unmark = () => get().setWatched(channelId, episodeId, false);
+      void useWatchLaterStore.getState().leftWatched(leftList, unmark);
+    }
     await get().load(get().playlistId);
-    // A film marked watched leaves Watch later
-    await useWatchLaterStore.getState().load(get().playlistId);
   },
   setEpisodesWatched: async (channelId, episodeIds, watched) => {
     try {
