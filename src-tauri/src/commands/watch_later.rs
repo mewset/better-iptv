@@ -78,7 +78,7 @@ fn now_stamp() -> String {
 
 /// The profile's library rows of the types the titles have, and TMDB's matches
 /// for those types.
-pub(crate) fn library_of(
+fn library_of(
     conn: &Connection,
     keys: &TitleKeys,
     playlist_id: i64,
@@ -93,39 +93,78 @@ pub(crate) fn library_of(
     Ok((rows, ids))
 }
 
-/// The titles waited for that the library has.
-fn arrived(titles: &[SavedTitle], channels: &HashMap<i64, Vec<i64>>) -> Vec<i64> {
-    titles
-        .iter()
-        .filter(|t| t.state == SavedState::Waiting && channels.contains_key(&t.id))
-        .map(|t| t.id)
-        .collect()
+/// A profile's list and the library it was compared with.
+pub(crate) struct CurrentList {
+    pub titles: Vec<SavedTitle>,
+    /// The library rows of each title, by its `id`.
+    pub channels: HashMap<i64, Vec<i64>>,
+    pub rows: Vec<LibraryChannel>,
+    pub ids: HashMap<TmdbKey, i64>,
 }
 
-/// The database half of `get_watch_later`. The library is read before the
-/// write transaction, which is only opened when there is something to write.
+impl CurrentList {
+    fn compare(
+        conn: &Connection,
+        keys: &TitleKeys,
+        playlist_id: i64,
+        titles: Vec<SavedTitle>,
+    ) -> Result<Self, AppError> {
+        let (rows, ids) = library_of(conn, keys, playlist_id, &titles)?;
+        Ok(Self {
+            channels: channel_ids(&titles, &rows, &ids),
+            titles,
+            rows,
+            ids,
+        })
+    }
+
+    /// The titles waited for that the library has.
+    fn arrived(&self) -> Vec<i64> {
+        self.titles
+            .iter()
+            .filter(|t| t.state == SavedState::Waiting && self.channels.contains_key(&t.id))
+            .map(|t| t.id)
+            .collect()
+    }
+}
+
+/// The profile's list as it stands now, with what changed stored: titles that
+/// proved to be another film or the same one, and those that arrived. Mostly
+/// nothing has, so the write lock is only taken when there is something to
+/// store. What that is, is then decided from a new read under the lock.
+pub(crate) fn current_list(
+    conn: &Connection,
+    keys: &TitleKeys,
+    playlist_id: i64,
+) -> Result<CurrentList, AppError> {
+    let (stored, titles) = watch_later::list_settled(conn, playlist_id)?;
+    let list = CurrentList::compare(conn, keys, playlist_id, titles)?;
+    if list.titles == stored && list.arrived().is_empty() {
+        return Ok(list);
+    }
+    let tx = write_transaction(conn)?;
+    let titles = watch_later::settle(&tx, playlist_id)?;
+    let mut list = CurrentList::compare(&tx, keys, playlist_id, titles)?;
+    let new = list.arrived();
+    watch_later::mark_new(&tx, &new)?;
+    tx.commit()?;
+    for t in list.titles.iter_mut().filter(|t| new.contains(&t.id)) {
+        t.state = SavedState::New;
+    }
+    Ok(list)
+}
+
+/// The database half of `get_watch_later`.
 pub fn watch_later_items(
     conn: &Connection,
     keys: &TitleKeys,
     playlist_id: i64,
 ) -> Result<Vec<WatchLaterItem>, AppError> {
-    let (stored, mut titles) = watch_later::list_settled(conn, playlist_id)?;
-    if stored.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (rows, ids) = library_of(conn, keys, playlist_id, &stored)?;
-    let mut channels = channel_ids(&titles, &rows, &ids);
-    if titles != stored || !arrived(&titles, &channels).is_empty() {
-        let tx = write_transaction(conn)?;
-        titles = watch_later::settle(&tx, playlist_id)?;
-        channels = channel_ids(&titles, &rows, &ids);
-        let new = arrived(&titles, &channels);
-        watch_later::mark_new(&tx, &new)?;
-        tx.commit()?;
-        for t in titles.iter_mut().filter(|t| new.contains(&t.id)) {
-            t.state = SavedState::New;
-        }
-    }
+    let CurrentList {
+        titles,
+        mut channels,
+        ..
+    } = current_list(conn, keys, playlist_id)?;
     Ok(titles
         .into_iter()
         .map(|saved| WatchLaterItem {
@@ -160,26 +199,22 @@ pub fn save_channel(
     if let Some(saved) = titles.iter().find(|t| is_title(t, &key, &ids)) {
         watch_later::set_four_k(&tx, saved.id, four_k)?;
     } else {
-        let known = known.as_ref();
-        let title = SavedTitle {
+        let mut title = SavedTitle {
             id: 0,
             playlist_id: channel.playlist_id,
             content_type: channel.content_type,
-            tmdb_id,
-            title: known
-                .and_then(|row| row.title.clone())
-                .unwrap_or(channel.name),
-            original_title: known.and_then(|row| row.original_title.clone()),
-            year: known
-                .and_then(|row| row.release_year)
-                .or((key.year != 0).then_some(key.year)),
+            tmdb_id: None,
+            title: channel.name,
+            original_title: None,
+            year: (key.year != 0).then_some(key.year),
             alt_titles: Vec::new(),
-            poster_path: known.and_then(|row| row.poster_path.clone()),
+            poster_path: None,
             lib_key: Some(key),
             four_k,
             state: SavedState::Seen,
             added_at: now.to_string(),
         };
+        follow_match(&mut title, known.as_ref());
         watch_later::insert(&tx, &title)?;
     }
     Ok(tx.commit()?)
@@ -439,9 +474,13 @@ pub async fn get_tmdb_title(
 mod tests {
     use super::*;
     use crate::db::models::Channel;
-    use crate::db::mutations::{create_channel, set_tmdb_manual, upsert_tmdb_search};
+    use crate::db::mutations::{
+        create_channel, delete_tmdb_cache, set_tmdb_manual, upsert_tmdb_details, upsert_tmdb_search,
+    };
     use crate::db::test_helpers::{create_test_playlist, setup_test_db, tmdb_row};
     use crate::db::watch_later::SavedState;
+    use crate::epg::test_support::{pool_in, TestDir};
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
 
     const NOW: &str = "2026-12-28T10:00:00.000Z";
     const LATER: &str = "2026-12-28T11:00:00.000Z";
@@ -509,9 +548,10 @@ mod tests {
                 original_title: Some(format!("{film} (original)")),
                 release_year: year,
                 poster_path: Some(format!("/{tmdb_id}.jpg")),
+                manual: true,
                 ..tmdb_row(&key, Some(tmdb_id), NOW)
             };
-            upsert_tmdb_search(&self.conn, &row).unwrap();
+            upsert_tmdb_details(&self.conn, &row).unwrap();
         }
 
         /// Checks the only item, as answered and as read again.
@@ -863,5 +903,67 @@ mod tests {
         db.match_to(row, 2, "Heat", Some(1995));
         restore(&db.conn, removed).unwrap();
         db.assert_item_is(2, "Heat", Some(1995));
+    }
+
+    /// `set_tmdb_match` stores the id first and the film's details after a
+    /// request, and the list may be read in between.
+    #[test]
+    fn a_correction_read_before_its_details_heals() {
+        let db = Db::new();
+        let row = db.channel("Heat", "vod");
+        db.match_to(row, 1, "The wrong Heat", Some(1986));
+        save_channel(&db.conn, row, false, NOW).unwrap();
+
+        db.correct(row, 2);
+        let between = db.item().saved;
+        assert_eq!(between.tmdb_id, Some(2));
+        assert_eq!(between.title, "The wrong Heat");
+
+        db.match_to(row, 2, "Heat", None);
+        db.assert_item_is(2, "Heat", None);
+    }
+
+    /// Another connection clears the cache and saves a title right before the
+    /// list opens its write transaction.
+    #[test]
+    fn nothing_turns_new_from_a_match_that_is_gone() {
+        let dir = TestDir::new("watch-later");
+        let pool = pool_in(&dir, 2);
+        let conn = pool.get().unwrap();
+        let playlist_id = create_test_playlist(&conn, "Test");
+        let db = Db {
+            conn: Connection::open(dir.0.join("app.db")).unwrap(),
+            keys: TitleKeys::default(),
+            playlist_id,
+        };
+        db.save_title(949, "Heat");
+        for (id, name) in [(949, "Heat"), (8195, "Ronin")] {
+            let row = db.channel(name, "vod");
+            db.correct(row, id);
+        }
+
+        let mut other = Some(conn);
+        db.conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            let begins = matches!(
+                ctx.action,
+                AuthAction::Transaction {
+                    operation: TransactionOperation::Begin
+                }
+            );
+            if let Some(other) = other.take_if(|_| begins) {
+                delete_tmdb_cache(&other).unwrap();
+                save_title(&other, playlist_id, hit(8195, "Ronin"), LATER).unwrap();
+            }
+            Authorization::Allow
+        }));
+        let items = db.items();
+        db.conn
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+
+        assert_eq!(items.len(), 2, "the other save came in between");
+        for item in &items {
+            assert_eq!(item.saved.state, SavedState::Waiting);
+            assert!(item.channel_ids.is_empty());
+        }
     }
 }

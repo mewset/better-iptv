@@ -27,29 +27,28 @@ pub fn is_title(t: &SavedTitle, row: &TmdbKey, ids: &HashMap<TmdbKey, i64>) -> b
     }
 }
 
-/// Takes a title saved from the library to the film `row`, the TMDB match of
-/// its library row, says it is, name and artwork included. A title that is
-/// there already, or has no match to follow, stays as it is. Returns whether
-/// its fields are that film's: a match without a title says nothing but the id.
+/// Shows a title saved from the library as the film `row`, the TMDB row of its
+/// library title, is matched to. It goes by what the row says now, not by
+/// whether the id changes: a correction stores the id first and the film's
+/// details after a request, and the old name stands until they are there.
+/// Returns whether the title's fields are its film's, as far as is known.
 pub fn follow_match(t: &mut SavedTitle, row: Option<&TmdbRow>) -> bool {
-    let Some(row) = row.filter(|r| r.tmdb_id.is_some() && r.tmdb_id != t.tmdb_id) else {
+    let Some(row) = row.filter(|r| r.tmdb_id.is_some()) else {
         return true;
     };
-    let was_another_film = t.tmdb_id.is_some();
-    t.tmdb_id = row.tmdb_id;
-    t.alt_titles.clear();
+    if t.tmdb_id != row.tmdb_id {
+        t.tmdb_id = row.tmdb_id;
+        t.alt_titles.clear();
+    }
     let Some(title) = &row.title else {
         return false;
     };
-    if was_another_film {
-        t.original_title = None;
-        t.year = None;
-        t.poster_path = None;
-    }
     t.title = title.clone();
-    t.original_title = row.original_title.clone().or(t.original_title.take());
-    t.year = row.release_year.or(t.year);
-    t.poster_path = row.poster_path.clone().or(t.poster_path.take());
+    t.original_title = row.original_title.clone();
+    // The year in the library title's name, where TMDB has none
+    let named_year = t.lib_key.as_ref().map(|key| key.year).filter(|&y| y != 0);
+    t.year = row.release_year.or(named_year);
+    t.poster_path = row.poster_path.clone();
     true
 }
 
@@ -72,19 +71,22 @@ pub fn settled(titles: Vec<SavedTitle>, matches: &HashMap<TmdbKey, TmdbRow>) -> 
             out.push((t, is_described));
             continue;
         };
+        // Fields follow the library row, else whichever save knows its film
+        if is_described && (t.lib_key.is_some() || !*older_is_described) {
+            older.title = t.title;
+            older.original_title = t.original_title;
+            older.year = t.year;
+            older.poster_path = t.poster_path;
+            *older_is_described = true;
+        }
+        if older.alt_titles.is_empty() {
+            older.alt_titles = t.alt_titles;
+        }
         if t.lib_key.is_some() {
             older.lib_key = t.lib_key;
             older.four_k = t.four_k;
         }
         older.state = older.state.max(t.state);
-        if is_described && !*older_is_described {
-            older.title = t.title;
-            older.original_title = t.original_title;
-            older.year = t.year;
-            older.poster_path = t.poster_path;
-            older.alt_titles = t.alt_titles;
-            *older_is_described = true;
-        }
     }
     out.into_iter().rev().map(|(t, _)| t).collect()
 }
@@ -142,7 +144,9 @@ pub fn rows_named_as(
 
 /// The rows worth a TMDB search because they may be the title: unmatched,
 /// under one of its names and from a year that fits. One channel id per key,
-/// as a search answers for every row with that key.
+/// as a search answers for every row with that key. A title saved without a
+/// year fits every year: its name is all there is to go by, and the search
+/// decides.
 pub fn rows_to_search(
     t: &SavedTitle,
     rows: &[LibraryChannel],
@@ -473,9 +477,12 @@ mod tests {
                 lib_key: Some(key("heat", 0)),
                 four_k: true,
                 state: SavedState::Seen,
+                year: None,
                 ..from_tmdb
-            }]
+            }],
+            "described by the library row's match, which has no year"
         );
+        assert_eq!(settled(merged.clone(), &matches), merged, "all in one go");
     }
 
     #[test]
@@ -557,5 +564,14 @@ mod tests {
         let t = saved(Some(1), None);
         let matches = matched(&key("heat", 1995), 2, Some("Another film"));
         assert_eq!(settled(vec![t.clone()], &matches), [t]);
+    }
+
+    #[test]
+    fn a_title_without_a_year_is_searched_under_every_year() {
+        let library = rows(&[("heat", 1995), ("heat", 1986), ("heat", 0)]);
+        assert_eq!(
+            rows_to_search(&named("Heat", None), &library, &HashMap::new(), 2026),
+            [1, 2, 3]
+        );
     }
 }

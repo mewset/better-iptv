@@ -2,8 +2,8 @@
 //! usually have no TMDB match until they are shown, so the few that carry a
 //! waiting title's name are searched here, in the background.
 
-use crate::commands::tmdb::group_jobs;
-use crate::commands::watch_later::library_of;
+use crate::commands::tmdb::cache_key_for;
+use crate::commands::watch_later::{current_list, CurrentList};
 use crate::commands::with_db;
 use crate::db::models::{LibraryChannel, TmdbKey, TmdbRow};
 use crate::db::queries;
@@ -17,7 +17,7 @@ use crate::tmdb::keys::{handle_unauthorized, read_key_settings, resolve_key};
 use crate::tmdb::session::TmdbSession;
 use crate::tmdb::title_keys::TitleKeys;
 use crate::tmdb::{Kind, TmdbClient, TmdbError};
-use crate::watch_later_domain::{channel_ids, rows_named_as, rows_to_search};
+use crate::watch_later_domain::{rows_named_as, rows_to_search};
 use chrono::{DateTime, Datelike, Utc};
 use log::{debug, warn};
 use r2d2::Pool;
@@ -47,10 +47,13 @@ struct Missing {
     ids: HashMap<TmdbKey, i64>,
 }
 
-/// A search for one library title, and when the title it may be was saved.
+/// A search for one library title that may be a saved one.
 struct Search {
-    job: EnrichJob,
+    title_id: i64,
+    tmdb_id: i64,
     saved_at: String,
+    channel_id: i64,
+    key: TmdbKey,
 }
 
 /// Look for a profile's missing titles (`None`: the active profile) without
@@ -74,21 +77,20 @@ async fn match_missing(app: &AppHandle, playlist_id: Option<i64>) -> Result<(), 
             None => return Ok(()),
         },
     };
-    let tmdb = session.clone();
-    let missing = with_db(&pool, move |conn| {
-        missing_titles(conn, &tmdb.title_keys, playlist_id)
-    })
+    let stored = match_titles(
+        &pool,
+        &session,
+        playlist_id,
+        |kind, tmdb_id| {
+            let (pool, session) = (pool.clone(), session.clone());
+            async move { translations_of(&pool, &session, kind, tmdb_id).await }
+        },
+        |job| {
+            let (pool, session) = (pool.clone(), session.clone());
+            async move { search_and_store(&pool, &session, &job.key, &job.query, job.kind).await }
+        },
+    )
     .await?;
-    let Some(mut missing) = missing else {
-        return Ok(());
-    };
-    fetch_translations(&pool, &session, &mut missing.titles).await?;
-    let searches = with_db(&pool, move |conn| plan_searches(conn, missing)).await?;
-    let stored = run_searches(&pool, &session, searches, |job| {
-        let (pool, session) = (pool.clone(), session.clone());
-        async move { search_and_store(&pool, &session, &job.key, &job.query, job.kind).await }
-    })
-    .await;
     if stored {
         if let Err(e) = app.emit(CHANGED_EVENT, ChangedEvent { playlist_id }) {
             warn!("Failed to emit {CHANGED_EVENT}: {e}");
@@ -97,57 +99,113 @@ async fn match_missing(app: &AppHandle, playlist_id: Option<i64>) -> Result<(), 
     Ok(())
 }
 
+/// The titles TMDB has for a film or series; `None` when it did not answer.
+async fn translations_of(
+    pool: &Pool<SqliteConnectionManager>,
+    session: &TmdbSession,
+    kind: Kind,
+    tmdb_id: i64,
+) -> Result<Option<Vec<String>>, AppError> {
+    let Some(resolved) = resolve_key(pool, session).await? else {
+        return Ok(None);
+    };
+    match TmdbClient::new(&resolved.key)
+        .translations(kind, tmdb_id)
+        .await
+    {
+        Ok(names) => Ok(Some(names)),
+        Err(e) => {
+            debug!("TMDB translations of {tmdb_id} failed: {e}");
+            if e == TmdbError::Unauthorized {
+                handle_unauthorized(pool, session, &resolved).await?;
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// One run for one profile. True when at least one search result was stored.
+/// The library and the list may change while it waits for TMDB, so each
+/// request is preceded by a look at whether it still has a purpose. The two
+/// requests are injected so tests can count them.
+async fn match_titles<T, TFut, S, SFut>(
+    pool: &Pool<SqliteConnectionManager>,
+    session: &Arc<TmdbSession>,
+    playlist_id: i64,
+    translations: T,
+    search: S,
+) -> Result<bool, AppError>
+where
+    T: Fn(Kind, i64) -> TFut,
+    TFut: Future<Output = Result<Option<Vec<String>>, AppError>>,
+    S: Fn(EnrichJob) -> SFut,
+    SFut: Future<Output = Result<Option<TmdbRow>, AppError>>,
+{
+    let _turn = session.lock_watch_later().await;
+    let tmdb = session.clone();
+    let missing = with_db(pool, move |conn| {
+        missing_titles(conn, &tmdb.title_keys, playlist_id)
+    })
+    .await?;
+    let Some(mut missing) = missing else {
+        return Ok(false);
+    };
+    fetch_translations(pool, &mut missing.titles, translations).await?;
+    let searches = tokio::task::spawn_blocking(move || plan_searches(missing)).await?;
+    Ok(run_searches(pool, session, searches, search).await)
+}
+
 /// `None` when nothing is missing, or while TMDB is off.
 fn missing_titles(
     conn: &Connection,
     keys: &TitleKeys,
     playlist_id: i64,
 ) -> Result<Option<Missing>, AppError> {
-    let (_, mut titles) = watch_later::list_settled(conn, playlist_id)?;
-    if titles.is_empty() || !read_key_settings(conn)?.enabled {
+    if !read_key_settings(conn)?.enabled {
         return Ok(None);
     }
-    let (rows, ids) = library_of(conn, keys, playlist_id, &titles)?;
-    let channels = channel_ids(&titles, &rows, &ids);
+    let CurrentList {
+        mut titles,
+        channels,
+        rows,
+        ids,
+    } = current_list(conn, keys, playlist_id)?;
     titles.retain(|t| t.tmdb_id.is_some() && !channels.contains_key(&t.id));
     Ok((!titles.is_empty()).then_some(Missing { titles, rows, ids }))
 }
 
 /// Fill in the names the titles go by in other languages, once per title.
-/// Stops at the first request that fails; the next run tries again.
-async fn fetch_translations(
+/// Stops at the first request without an answer; the next run tries again.
+async fn fetch_translations<T, TFut>(
     pool: &Pool<SqliteConnectionManager>,
-    session: &TmdbSession,
     titles: &mut [SavedTitle],
-) -> Result<(), AppError> {
-    if titles.iter().all(|t| !t.alt_titles.is_empty()) {
-        return Ok(());
-    }
-    let Some(resolved) = resolve_key(pool, session).await? else {
-        return Ok(());
-    };
-    let client = TmdbClient::new(&resolved.key);
+    translations: T,
+) -> Result<(), AppError>
+where
+    T: Fn(Kind, i64) -> TFut,
+    TFut: Future<Output = Result<Option<Vec<String>>, AppError>>,
+{
     for t in titles.iter_mut().filter(|t| t.alt_titles.is_empty()) {
         let (Some(tmdb_id), Some(kind)) = (t.tmdb_id, Kind::from_content_type(&t.content_type))
         else {
             continue;
         };
-        let mut names = match client.translations(kind, tmdb_id).await {
-            Ok(names) => names,
-            Err(e) => {
-                debug!("TMDB translations of {tmdb_id} failed: {e}");
-                if e == TmdbError::Unauthorized {
-                    handle_unauthorized(pool, session, &resolved).await?;
-                }
-                break;
-            }
+        let id = t.id;
+        if !with_db(pool, move |conn| {
+            Ok(watch_later::is_saved(conn, id, tmdb_id)?)
+        })
+        .await?
+        {
+            continue;
+        }
+        let Some(mut names) = translations(kind, tmdb_id).await? else {
+            break;
         };
         if names.is_empty() {
             // Its own name says that they were fetched
             names.push(t.title.clone());
         }
         t.alt_titles = names.clone();
-        let id = t.id;
         with_db(pool, move |conn| {
             Ok(watch_later::set_alt_titles(conn, id, tmdb_id, &names)?)
         })
@@ -158,20 +216,47 @@ async fn fetch_translations(
 
 /// One search per library title that may be a missing one, for the title
 /// saved last first.
-fn plan_searches(conn: &Connection, missing: Missing) -> Result<Vec<Search>, AppError> {
+fn plan_searches(missing: Missing) -> Vec<Search> {
     let Missing { titles, rows, ids } = missing;
     let this_year = Utc::now().year();
     let rows = rows_named_as(&titles, rows, this_year);
+    let keys: HashMap<i64, &TmdbKey> = rows.iter().map(|r| (r.id, r.key.as_ref())).collect();
     let mut searches = Vec::new();
     for t in &titles {
-        let channels =
-            queries::get_channels_by_ids(conn, &rows_to_search(t, &rows, &ids, this_year))?;
-        searches.extend(group_jobs(&channels).into_iter().map(|job| Search {
-            job,
-            saved_at: t.added_at.clone(),
-        }));
+        let Some(tmdb_id) = t.tmdb_id else { continue };
+        for channel_id in rows_to_search(t, &rows, &ids, this_year) {
+            searches.push(Search {
+                title_id: t.id,
+                tmdb_id,
+                saved_at: t.added_at.clone(),
+                channel_id,
+                key: keys[&channel_id].clone(),
+            });
+        }
     }
-    Ok(searches)
+    searches
+}
+
+/// The planned search, `None` when it no longer has a purpose: the title or
+/// its profile is gone, it proved to be another film, the channel carries
+/// another title since a refresh, or the answer is stored already.
+fn job_for(conn: &Connection, s: &Search) -> Result<Option<EnrichJob>, AppError> {
+    if !watch_later::is_saved(conn, s.title_id, s.tmdb_id)?
+        || !needs_search(conn, &s.key, &s.saved_at)?
+    {
+        return Ok(None);
+    }
+    let channel = queries::get_channel_by_id(conn, s.channel_id)?;
+    Ok(channel
+        .and_then(|c| cache_key_for(&c))
+        .filter(|(key, _, _)| *key == s.key)
+        .map(|(key, query, kind)| EnrichJob {
+            key,
+            query,
+            kind,
+            channel_ids: vec![s.channel_id],
+            generation: 0,
+        }))
 }
 
 /// Whether `key` is unmatched and TMDB has not been asked since the title was
@@ -189,8 +274,7 @@ fn needs_search(conn: &Connection, key: &TmdbKey, saved_at: &str) -> Result<bool
 }
 
 /// Runs the searches one at a time, `MAX_SEARCHES` at most, until one gets no
-/// answer. True when at least one result was stored. `search` is injected so
-/// tests can count it.
+/// answer. True when at least one result was stored.
 async fn run_searches<F, Fut>(
     pool: &Pool<SqliteConnectionManager>,
     session: &TmdbSession,
@@ -202,20 +286,18 @@ where
     Fut: Future<Output = Result<Option<TmdbRow>, AppError>>,
 {
     let mut stored = 0;
-    for Search { job, saved_at } in searches {
+    for planned in searches {
         if stored == MAX_SEARCHES {
             break;
         }
-        let claim = claim_key(&job.key);
+        let claim = claim_key(&planned.key);
         if !session.try_claim(&claim) {
             continue;
         }
-        // Asked under the claim: the answer may have been stored since the plan
-        let key = job.key.clone();
-        let needed = with_db(pool, move |conn| needs_search(conn, &key, &saved_at)).await;
-        let result = match needed {
-            Ok(true) => search(job).await,
-            Ok(false) => {
+        // Looked up under the claim, so nobody stores an answer in between
+        let result = match with_db(pool, move |conn| job_for(conn, &planned)).await {
+            Ok(Some(job)) => search(job).await,
+            Ok(None) => {
                 session.release(&claim);
                 continue;
             }
@@ -238,7 +320,9 @@ where
 mod tests {
     use super::*;
     use crate::db::models::Channel;
-    use crate::db::mutations::{create_channel, set_setting, set_tmdb_manual, upsert_tmdb_search};
+    use crate::db::mutations::{
+        create_channel, delete_playlist, set_setting, set_tmdb_manual, upsert_tmdb_search,
+    };
     use crate::db::schema::init_schema;
     use crate::db::test_helpers::{create_test_playlist, tmdb_row};
     use crate::db::watch_later::SavedState;
@@ -281,8 +365,8 @@ mod tests {
         create_channel(&pool.get().unwrap(), &channel).unwrap()
     }
 
-    fn save(pool: &TestPool, playlist_id: i64, tmdb_id: Option<i64>, title: &str) {
-        let t = SavedTitle {
+    fn waiting(playlist_id: i64, tmdb_id: Option<i64>, title: &str) -> SavedTitle {
+        SavedTitle {
             id: 0,
             playlist_id,
             content_type: "vod".into(),
@@ -291,13 +375,25 @@ mod tests {
             title: title.into(),
             original_title: None,
             year: None,
-            alt_titles: vec![title.into()],
+            alt_titles: Vec::new(),
             poster_path: None,
             four_k: false,
             state: SavedState::Waiting,
             added_at: SAVED.into(),
+        }
+    }
+
+    fn insert(pool: &TestPool, t: &SavedTitle) -> i64 {
+        watch_later::insert(&pool.get().unwrap(), t).unwrap()
+    }
+
+    /// Saved, with its translations fetched.
+    fn save(pool: &TestPool, playlist_id: i64, tmdb_id: Option<i64>, title: &str) {
+        let t = SavedTitle {
+            alt_titles: vec![title.into()],
+            ..waiting(playlist_id, tmdb_id, title)
         };
-        watch_later::insert(&pool.get().unwrap(), &t).unwrap();
+        insert(pool, &t);
     }
 
     fn key(title: &str) -> TmdbKey {
@@ -308,39 +404,174 @@ mod tests {
         }
     }
 
-    fn plan(pool: &TestPool, playlist_id: i64) -> Vec<Search> {
-        let conn = pool.get().unwrap();
-        match missing_titles(&conn, &TitleKeys::default(), playlist_id).unwrap() {
-            Some(missing) => plan_searches(&conn, missing).unwrap(),
-            None => Vec::new(),
-        }
+    async fn no_translations(_: Kind, id: i64) -> Result<Option<Vec<String>>, AppError> {
+        panic!("asked for the translations of {id}")
+    }
+
+    async fn store_miss(pool: TestPool, job: EnrichJob) -> Result<Option<TmdbRow>, AppError> {
+        let miss = tmdb_row(&job.key, None, &Utc::now().to_rfc3339());
+        let conn = pool.get()?;
+        upsert_tmdb_search(&conn, &miss)?;
+        Ok(Some(miss))
     }
 
     /// One run in which TMDB knows none of the names: the titles searched,
     /// and whether anything was stored. `None` answers after `answers` searches.
     async fn run(pool: &TestPool, playlist_id: i64, answers: usize) -> (Vec<String>, bool) {
-        let session = TmdbSession::default();
+        let session = Arc::new(TmdbSession::default());
         let asked = RefCell::new(Vec::new());
-        let stored = run_searches(pool, &session, plan(pool, playlist_id), |job| {
+        let stored = match_titles(pool, &session, playlist_id, no_translations, |job| {
             asked.borrow_mut().push(job.key.title.clone());
             let answered = asked.borrow().len() <= answers;
             let pool = pool.clone();
             async move {
-                if !answered {
-                    return Ok(None);
+                if answered {
+                    store_miss(pool, job).await
+                } else {
+                    Ok(None)
                 }
-                let miss = tmdb_row(&job.key, None, &Utc::now().to_rfc3339());
-                let conn = pool.get()?;
-                upsert_tmdb_search(&conn, &miss)?;
-                Ok(Some(miss))
             }
         })
-        .await;
+        .await
+        .unwrap();
         assert!(asked
             .borrow()
             .iter()
             .all(|title| session.try_claim(&claim_key(&key(title)))));
         (asked.into_inner(), stored)
+    }
+
+    /// The titles searched when `change` happens during the first search.
+    /// "Ronin" is saved last and searched first, then "Heat".
+    async fn searched_with(change: fn(&Connection, i64)) -> Vec<String> {
+        let (pool, playlist_id) = pool();
+        for (id, title) in [(949, "Heat"), (8195, "Ronin")] {
+            add_film(&pool, playlist_id, title);
+            save(&pool, playlist_id, Some(id), title);
+        }
+        let asked = RefCell::new(Vec::new());
+        let session = Arc::new(TmdbSession::default());
+        match_titles(&pool, &session, playlist_id, no_translations, |job| {
+            if asked.borrow().is_empty() {
+                change(&pool.get().unwrap(), playlist_id);
+            }
+            asked.borrow_mut().push(job.key.title.clone());
+            store_miss(pool.clone(), job)
+        })
+        .await
+        .unwrap();
+        asked.into_inner()
+    }
+
+    #[tokio::test]
+    async fn a_search_whose_purpose_is_gone_is_skipped() {
+        assert_eq!(searched_with(|_, _| {}).await, ["ronin", "heat"]);
+
+        let refreshed = searched_with(|conn, _| {
+            conn.execute(
+                "UPDATE channels SET name = 'Casino' WHERE name = 'Heat'",
+                [],
+            )
+            .unwrap();
+        });
+        assert_eq!(refreshed.await, ["ronin"], "the row has another title now");
+
+        let removed = searched_with(|conn, _| {
+            conn.execute("DELETE FROM watch_later WHERE title = 'Heat'", [])
+                .unwrap();
+        });
+        assert_eq!(removed.await, ["ronin"]);
+
+        let deleted = searched_with(|conn, playlist_id| {
+            delete_playlist(conn, playlist_id).unwrap();
+        });
+        assert_eq!(deleted.await, ["ronin"]);
+    }
+
+    #[tokio::test]
+    async fn translations_of_a_title_removed_meanwhile_are_not_fetched() {
+        let (pool, playlist_id) = pool();
+        let heat = insert(&pool, &waiting(playlist_id, Some(949), "Heat"));
+        insert(&pool, &waiting(playlist_id, Some(8195), "Ronin"));
+        let asked = RefCell::new(Vec::new());
+        let session = Arc::new(TmdbSession::default());
+        match_titles(
+            &pool,
+            &session,
+            playlist_id,
+            |_, id| {
+                asked.borrow_mut().push(id);
+                watch_later::delete(&pool.get().unwrap(), heat).unwrap();
+                async { Ok(Some(Vec::new())) }
+            },
+            |job| async move { panic!("searched {job:?}") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(asked.into_inner(), [8195]);
+    }
+
+    #[tokio::test]
+    async fn runs_that_overlap_fetch_translations_once() {
+        let (pool, playlist_id) = pool();
+        insert(&pool, &waiting(playlist_id, Some(949), "Heat"));
+        add_film(&pool, playlist_id, "Hetta");
+        let (fetched, searched) = (RefCell::new(0), RefCell::new(0));
+        let session = Arc::new(TmdbSession::default());
+        let run = || {
+            match_titles(
+                &pool,
+                &session,
+                playlist_id,
+                |_, _| {
+                    *fetched.borrow_mut() += 1;
+                    async {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        Ok(Some(vec!["Hetta".to_string()]))
+                    }
+                },
+                |job| {
+                    *searched.borrow_mut() += 1;
+                    store_miss(pool.clone(), job)
+                },
+            )
+        };
+        let (first, second) = tokio::join!(run(), run());
+        assert_eq!((first.unwrap(), second.unwrap()), (true, false));
+        assert_eq!((fetched.into_inner(), searched.into_inner()), (1, 1));
+    }
+
+    /// The correction is only known from the cache when the run starts.
+    #[tokio::test]
+    async fn a_corrected_title_without_rows_gets_its_translations_once() {
+        let (pool, playlist_id) = pool();
+        let t = SavedTitle {
+            lib_key: Some(key("heat")),
+            alt_titles: vec!["Fel film".into()],
+            ..waiting(playlist_id, Some(1), "The wrong Heat")
+        };
+        insert(&pool, &t);
+        set_tmdb_manual(&pool.get().unwrap(), &key("heat"), Some(949), SAVED).unwrap();
+        let asked = RefCell::new(Vec::new());
+        let session = Arc::new(TmdbSession::default());
+        for _ in 0..2 {
+            match_titles(
+                &pool,
+                &session,
+                playlist_id,
+                |_, id| {
+                    asked.borrow_mut().push(id);
+                    async { Ok(Some(vec!["Hetta".to_string()])) }
+                },
+                |job| async move { panic!("searched {job:?}") },
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(asked.into_inner(), [949]);
+        let stored = watch_later::list(&pool.get().unwrap(), playlist_id).unwrap();
+        assert_eq!(stored[0].tmdb_id, Some(949));
+        assert_eq!(stored[0].alt_titles, ["Hetta"]);
     }
 
     #[tokio::test]
@@ -385,15 +616,17 @@ mod tests {
         let (pool, playlist_id) = pool();
         add_film(&pool, playlist_id, "Heat");
         save(&pool, playlist_id, Some(949), "Heat");
-        let session = TmdbSession::default();
+        let session = Arc::new(TmdbSession::default());
         assert!(session.try_claim(&claim_key(&key("heat"))));
-        let stored = run_searches(
+        let stored = match_titles(
             &pool,
             &session,
-            plan(&pool, playlist_id),
+            playlist_id,
+            no_translations,
             |job| async move { panic!("searched {job:?}") },
         )
-        .await;
+        .await
+        .unwrap();
         assert!(!stored);
         assert!(!session.try_claim(&claim_key(&key("heat"))), "still theirs");
     }
@@ -447,6 +680,9 @@ mod tests {
         add_film(&pool, playlist_id, "Heat");
         save(&pool, playlist_id, Some(949), "Heat");
         set_setting(&pool.get().unwrap(), TMDB_ENABLED_KEY, "0").unwrap();
-        assert!(plan(&pool, playlist_id).is_empty());
+        let conn = pool.get().unwrap();
+        assert!(missing_titles(&conn, &TitleKeys::default(), playlist_id)
+            .unwrap()
+            .is_none());
     }
 }

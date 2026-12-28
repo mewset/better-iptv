@@ -161,6 +161,12 @@ pub fn set_alt_titles(conn: &Connection, id: i64, tmdb_id: i64, titles: &[String
     Ok(())
 }
 
+/// Whether the title is still on a list, as the film `tmdb_id`.
+pub fn is_saved(conn: &Connection, id: i64, tmdb_id: i64) -> Result<bool> {
+    conn.prepare_cached("SELECT 1 FROM watch_later WHERE id = ?1 AND tmdb_id = ?2")?
+        .exists(params![id, tmdb_id])
+}
+
 /// A title that was waiting is now in the library. One already `new` or `seen`
 /// keeps its state.
 pub fn mark_new(conn: &Connection, ids: &[i64]) -> Result<()> {
@@ -620,8 +626,7 @@ mod tests {
         t.lib_key = Some(key("heat"));
         t.alt_titles = vec!["Hetta".to_string()];
         t.id = insert(&conn, &t).unwrap();
-        // The same film, under the name TMDB gives it in another language
-        match_row(&conn, "heat", 949, "Pod napětím");
+        match_row(&conn, "heat", 949, "Heat");
         let writes = conn.total_changes();
         assert_eq!(settle(&conn, playlist_id).unwrap(), [t]);
         assert_eq!(conn.total_changes(), writes);
