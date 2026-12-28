@@ -37,6 +37,10 @@ pub struct Session {
     /// Whether MPV was seen playing that entry (it knew its length). An
     /// entry it could not open is moved on from without ever playing.
     pub last_entry_played: bool,
+    /// Whether the film was past `WATCHED_FRACTION` when seen last. Kept here
+    /// and not read from the stored position, which unmarking the film deletes
+    /// while it plays on.
+    pub film_past_end: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,11 +50,11 @@ pub enum Write {
         episode_id: String,
         position: f64,
         duration: f64,
+        /// The film went past `WATCHED_FRACTION` here; never set for an episode.
+        finishes_film: bool,
     },
-    Watched {
-        channel_id: i64,
-        episode_id: String,
-    },
+    /// Episodes only: a film is finished by its position.
+    Watched { channel_id: i64, episode_id: String },
 }
 
 /// The writes one snapshot calls for. An episode MPV was seen playing and
@@ -59,7 +63,8 @@ pub enum Write {
 /// episode (the episode list, or the player settling on the entry it starts
 /// at in a queue of the whole series) marks nothing. The current file's position is
 /// kept once it is past the first half minute. Nothing without a length (a
-/// live stream, or a file still opening).
+/// live stream, or a file still opening). A film is finished by the write that
+/// takes it past the end, and again if it is taken back and gets there anew.
 pub fn step(session: &mut Session, snap: Snapshot) -> Vec<Write> {
     let mut writes = Vec::new();
     if !session.episodes.is_empty()
@@ -88,12 +93,18 @@ pub fn step(session: &mut Session, snap: Snapshot) -> Vec<Write> {
         }
     };
     if let Some(duration) = snap.duration {
-        if snap.position >= MIN_POSITION_SECS {
+        let is_kept = snap.position >= MIN_POSITION_SECS;
+        let film_past_end =
+            session.episodes.is_empty() && is_kept && is_past_end(snap.position, duration);
+        let finishes_film = film_past_end && !session.film_past_end;
+        session.film_past_end = film_past_end;
+        if is_kept {
             writes.push(Write::Progress {
                 channel_id: session.channel_id,
                 episode_id,
                 position: snap.position.min(duration),
                 duration,
+                finishes_film,
             });
         }
     }
@@ -101,39 +112,7 @@ pub fn step(session: &mut Session, snap: Snapshot) -> Vec<Write> {
 }
 
 fn is_past_end(position: f64, duration: f64) -> bool {
-    duration > 0.0 && position >= duration * WATCHED_FRACTION
-}
-
-/// The film this write takes past `WATCHED_FRACTION`. Told by the position
-/// stored before it and not by the watched mark, so that a film watched again
-/// is finished again. Only a write past the end needs the stored one.
-fn film_finished_by(conn: &Connection, write: &Write) -> rusqlite::Result<Option<i64>> {
-    let (channel_id, episode_id, is_past) = match write {
-        Write::Progress {
-            channel_id,
-            episode_id,
-            position,
-            duration,
-        } => (*channel_id, episode_id, is_past_end(*position, *duration)),
-        Write::Watched {
-            channel_id,
-            episode_id,
-        } => (*channel_id, episode_id, true),
-    };
-    if !episode_id.is_empty() || !is_past {
-        return Ok(None);
-    }
-    let was_past = conn
-        .prepare_cached(
-            "SELECT position_secs, duration_secs FROM watch_progress
-             WHERE channel_id = ?1 AND episode_id = ''",
-        )?
-        .query_row([channel_id], |row| {
-            Ok(is_past_end(row.get(0)?, row.get(1)?))
-        })
-        .optional()?
-        .unwrap_or(false);
-    Ok((!was_past).then_some(channel_id))
+    position >= duration * WATCHED_FRACTION
 }
 
 /// Takes a film just watched off the watch later list. When that fails, only
@@ -167,13 +146,13 @@ pub fn apply(
     let mut tx = write_transaction(conn)?;
     let mut removed = None;
     for write in writes {
-        let finished = film_finished_by(&tx, write)?;
         match write {
             Write::Progress {
                 channel_id,
                 episode_id,
                 position,
                 duration,
+                finishes_film,
             } => {
                 let watched = is_past_end(*position, *duration);
                 tx.execute(
@@ -189,6 +168,9 @@ pub fn apply(
                         played_at = excluded.played_at",
                     params![channel_id, episode_id, position, duration, watched, now],
                 )?;
+                if *finishes_film {
+                    removed = leave_watch_later(&mut tx, *channel_id)?;
+                }
             }
             Write::Watched {
                 channel_id,
@@ -204,9 +186,6 @@ pub fn apply(
                     params![channel_id, episode_id, now],
                 )?;
             }
-        }
-        if let Some(channel_id) = finished {
-            removed = leave_watch_later(&mut tx, channel_id)?;
         }
     }
     tx.commit()?;
@@ -226,14 +205,15 @@ pub fn set_watched(
     let mut tx = write_transaction(conn)?;
     let mut removed = None;
     if watched {
-        let was_watched = tx
-            .query_row(
-                "SELECT watched FROM watch_progress WHERE channel_id = ?1 AND episode_id = ?2",
-                params![channel_id, episode_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(false);
+        let is_film_unmarked = episode_id.is_empty()
+            && !tx
+                .query_row(
+                    "SELECT watched FROM watch_progress WHERE channel_id = ?1 AND episode_id = ''",
+                    [channel_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(false);
         tx.execute(
             "INSERT INTO watch_progress
                 (channel_id, episode_id, position_secs, duration_secs, watched, updated_at)
@@ -242,7 +222,7 @@ pub fn set_watched(
                 watched = 1, updated_at = excluded.updated_at",
             params![channel_id, episode_id, now],
         )?;
-        if episode_id.is_empty() && !was_watched {
+        if is_film_unmarked {
             removed = leave_watch_later(&mut tx, channel_id)?;
         }
     } else {
@@ -320,6 +300,7 @@ mod tests {
             episodes: vec![],
             last_playlist_pos: 0,
             last_entry_played: false,
+            film_past_end: false,
         }
     }
 
@@ -340,7 +321,8 @@ mod tests {
                 channel_id: 7,
                 episode_id: String::new(),
                 position: 600.0,
-                duration: 6000.0
+                duration: 6000.0,
+                finishes_film: false,
             }]
         );
     }
@@ -367,7 +349,8 @@ mod tests {
                     channel_id: 3,
                     episode_id: "e2".into(),
                     position: 40.0,
-                    duration: 2400.0
+                    duration: 2400.0,
+                    finishes_film: false,
                 }
             ]
         );
@@ -426,6 +409,7 @@ mod tests {
             episode_id: e.into(),
             position: pos,
             duration: 6000.0,
+            finishes_film: false,
         };
         apply(&conn, &[progress(a, "", 600.0)], 100).unwrap();
         apply(&conn, &[progress(b, "", 900.0)], 200).unwrap();
@@ -468,6 +452,7 @@ mod tests {
                 episode_id: "s3e5".into(),
                 position: 600.0,
                 duration: 2400.0,
+                finishes_film: false,
             }],
             100,
         )
@@ -535,24 +520,20 @@ mod tests {
         !watch_later::list(conn, playlist_id).unwrap().is_empty()
     }
 
-    /// Playback reaches `percent` of the film; returns what left the list.
-    fn play_to(conn: &Connection, channel_id: i64, percent: f64) -> Option<SavedTitle> {
-        let write = Write::Progress {
-            channel_id,
-            episode_id: String::new(),
-            position: percent * 60.0,
-            duration: 6000.0,
-        };
-        apply(conn, &[write], 100).unwrap()
+    /// Playback is seen at `percent` of the film; returns what left the list.
+    fn play_to(conn: &Connection, session: &mut Session, percent: f64) -> Option<SavedTitle> {
+        let writes = step(session, snap(percent * 60.0, Some(6000.0), 0));
+        apply(conn, &writes, 100).unwrap()
     }
 
     #[test]
     fn finishing_a_film_removes_it() {
         let (conn, p, film) = library("Heat (1995)", "vod");
         let saved = save(&conn, p, film);
-        assert_eq!(play_to(&conn, film, 89.0), None);
+        let mut session = self::film(film);
+        assert_eq!(play_to(&conn, &mut session, 89.0), None);
         assert!(is_saved(&conn, p));
-        assert_eq!(play_to(&conn, film, 90.0), Some(saved));
+        assert_eq!(play_to(&conn, &mut session, 90.0), Some(saved));
         assert!(!is_saved(&conn, p));
 
         let (conn, p, film) = library("Heat (1995)", "vod");
@@ -569,7 +550,7 @@ mod tests {
         let (conn, p, heat) = library("Heat (1995)", "vod");
         save(&conn, p, heat);
         let ronin = add_title(&conn, p, "Ronin (1998)", "vod");
-        assert_eq!(play_to(&conn, ronin, 95.0), None);
+        assert_eq!(play_to(&conn, &mut film(ronin), 95.0), None);
         let dune = add_title(&conn, p, "Dune (2021)", "vod");
         assert_eq!(set_watched(&conn, dune, "", true, 100).unwrap(), None);
         assert!(is_saved(&conn, p));
@@ -580,7 +561,7 @@ mod tests {
         let (conn, p, hd) = library("Heat (1995) HD", "vod");
         let uhd = add_title(&conn, p, "Heat (1995) 4K", "vod");
         let saved = save(&conn, p, hd);
-        assert_eq!(play_to(&conn, uhd, 90.0), Some(saved));
+        assert_eq!(play_to(&conn, &mut film(uhd), 90.0), Some(saved));
         assert!(!is_saved(&conn, p));
     }
 
@@ -588,21 +569,59 @@ mod tests {
     fn restored_after_finishing_it_stays() {
         let (conn, p, film) = library("Heat (1995)", "vod");
         save(&conn, p, film);
-        let removed = play_to(&conn, film, 95.0).unwrap();
+        let mut session = self::film(film);
+        let removed = play_to(&conn, &mut session, 95.0).unwrap();
         restore(&conn, removed).unwrap();
-        assert_eq!(play_to(&conn, film, 96.0), None);
+        assert_eq!(play_to(&conn, &mut session, 96.0), None);
         assert!(is_saved(&conn, p));
     }
 
     #[test]
     fn a_watched_film_saved_again_leaves_when_it_is_finished_again() {
         let (conn, p, film) = library("Heat (1995)", "vod");
-        play_to(&conn, film, 97.0);
+        play_to(&conn, &mut self::film(film), 97.0);
         let saved = save(&conn, p, film);
-        assert_eq!(play_to(&conn, film, 5.0), None);
+        let mut session = self::film(film);
+        assert_eq!(play_to(&conn, &mut session, 5.0), None);
         assert!(is_saved(&conn, p));
-        assert_eq!(play_to(&conn, film, 91.0), Some(saved));
+        assert_eq!(play_to(&conn, &mut session, 91.0), Some(saved));
         assert!(!is_saved(&conn, p));
+    }
+
+    #[test]
+    fn a_film_restored_after_a_mark_by_hand_stays_while_it_plays_on() {
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        save(&conn, p, film);
+        let mut session = self::film(film);
+        play_to(&conn, &mut session, 50.0);
+        let removed = set_watched(&conn, film, "", true, 100).unwrap().unwrap();
+        assert_eq!(play_to(&conn, &mut session, 95.0), None);
+        // Undo takes the mark back too, and with it the stored position
+        set_watched(&conn, film, "", false, 100).unwrap();
+        restore(&conn, removed).unwrap();
+        assert_eq!(play_to(&conn, &mut session, 96.0), None);
+        assert!(is_saved(&conn, p));
+    }
+
+    #[test]
+    fn a_new_session_finishes_a_film_left_past_its_end_again() {
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        play_to(&conn, &mut self::film(film), 97.0);
+        let saved = save(&conn, p, film);
+        assert_eq!(play_to(&conn, &mut self::film(film), 97.0), Some(saved));
+    }
+
+    #[test]
+    fn a_film_taken_back_is_finished_again_in_the_same_session() {
+        let (conn, p, film) = library("Heat (1995)", "vod");
+        let mut session = self::film(film);
+        // Back to 50 %, and to the first seconds, of which nothing is kept
+        for back_to in [50.0, 0.1] {
+            play_to(&conn, &mut session, 95.0);
+            let saved = save(&conn, p, film);
+            assert_eq!(play_to(&conn, &mut session, back_to), None);
+            assert_eq!(play_to(&conn, &mut session, 95.0), Some(saved));
+        }
     }
 
     #[test]
@@ -612,7 +631,7 @@ mod tests {
         let saved = save(&conn, p, film);
         // Marked already: nothing changes, so nothing is finished
         assert_eq!(set_watched(&conn, film, "", true, 200).unwrap(), None);
-        assert_eq!(play_to(&conn, film, 91.0), Some(saved));
+        assert_eq!(play_to(&conn, &mut self::film(film), 91.0), Some(saved));
     }
 
     #[test]
@@ -637,6 +656,7 @@ mod tests {
                 episode_id: "e2".into(),
                 position: 2300.0,
                 duration: 2400.0,
+                finishes_film: false,
             },
         ];
         assert_eq!(apply(&conn, &writes, 100).unwrap(), None);
@@ -665,7 +685,7 @@ mod tests {
         let before = watch_later::list(&conn, p).unwrap();
 
         let is_watched = || list(&conn, p).unwrap().iter().any(|r| r.watched);
-        assert_eq!(play_to(&conn, film, 95.0), None);
+        assert_eq!(play_to(&conn, &mut self::film(film), 95.0), None);
         assert!(is_watched());
         set_watched(&conn, film, "", false, 200).unwrap();
         assert_eq!(set_watched(&conn, film, "", true, 300).unwrap(), None);

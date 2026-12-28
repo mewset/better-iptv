@@ -4,11 +4,13 @@
 use crate::commands::with_db;
 use crate::db::watch_later::SavedTitle;
 use crate::error::AppError;
-use crate::playback::ipc;
+use crate::playback::ipc::{self, Snapshot};
 use crate::playback::progress::{self, Session, WatchProgress};
-use crate::playback::ClearOnDrop;
 use crate::state::AppState;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use r2d2::Pool;
+use r2d2_sqlite::SqliteConnectionManager;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{Emitter, State};
 
@@ -28,37 +30,43 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// Ask MPV where it is and save it for the session playing. A snapshot taken
-/// while the session changed is dropped: it may come from the new player.
-fn record_blocking(state: &AppState) {
-    let Some(mut session) = state.watching.lock().ok().and_then(|g| g.clone()) else {
-        return;
+/// Ask MPV where it is and save it for the session playing. Returns the film
+/// that left the watch later list. A snapshot taken while the session changed
+/// is dropped: it may come from the new player.
+fn record(
+    pool: &Pool<SqliteConnectionManager>,
+    watching: &Mutex<Option<Session>>,
+    snapshot: impl FnOnce() -> Option<Snapshot>,
+) -> Result<Option<SavedTitle>, AppError> {
+    let session = || watching.lock().ok().and_then(|guard| guard.clone());
+    let Some(mut seen) = session() else {
+        return Ok(None);
     };
-    let Some(snap) = ipc::snapshot(&ipc::socket_path()) else {
-        return;
+    let Some(snap) = snapshot() else {
+        return Ok(None);
     };
-    let writes = progress::step(&mut session, snap);
-    {
-        let Ok(mut guard) = state.watching.lock() else {
-            return;
-        };
-        match guard.as_mut() {
-            Some(current) if current.id == session.id => {
-                current.last_playlist_pos = session.last_playlist_pos;
-                current.last_entry_played = session.last_entry_played;
-            }
-            _ => return,
+    let writes = progress::step(&mut seen, snap);
+    if session().is_none_or(|current| current.id != seen.id) {
+        return Ok(None);
+    }
+    let removed = if writes.is_empty() {
+        None
+    } else {
+        progress::apply(&*pool.get()?, &writes, now())?
+    };
+    // Last, so that what could not be saved is seen again by the next one
+    if let Ok(mut guard) = watching.lock() {
+        if let Some(current) = guard.as_mut().filter(|current| current.id == seen.id) {
+            *current = seen;
         }
     }
-    if writes.is_empty() {
-        return;
-    }
-    let applied = state
-        .pool
-        .get()
-        .map_err(AppError::from)
-        .and_then(|conn| Ok(progress::apply(&conn, &writes, now())?));
-    match applied {
+    Ok(removed)
+}
+
+fn record_blocking(state: &AppState) {
+    match record(&state.pool, &state.watching, || {
+        ipc::snapshot(&ipc::socket_path())
+    }) {
         Ok(Some(title)) => {
             if let Err(e) = state.app.emit(WATCHED_EVENT, title) {
                 log::warn!("Failed to emit {WATCHED_EVENT}: {e}");
@@ -71,18 +79,32 @@ fn record_blocking(state: &AppState) {
 
 /// Save where the current session is now, waiting at most `RECORD_DEADLINE`.
 pub async fn record_now(state: &AppState) {
-    record_within_deadline(state, None).await;
+    let recorder = state.clone();
+    in_turn(&state.recording, RECORD_DEADLINE, move || {
+        record_blocking(&recorder)
+    })
+    .await;
 }
 
-/// A save past the deadline goes on in the background and is dropped by
-/// `record_blocking` if the session has changed by the time it answers.
-async fn record_within_deadline(state: &AppState, busy: Option<&'static AtomicBool>) {
-    let state = state.clone();
-    let task = tokio::task::spawn_blocking(move || {
-        let _clear = busy.map(ClearOnDrop);
-        record_blocking(&state);
+/// Runs `record` when the one before it is done. The deadline covers the wait
+/// for its turn too, and one that never got its turn is not run. One that is
+/// past the deadline goes on in the background and keeps its turn; `record`
+/// drops its snapshot if the session has changed by the time the player answers.
+async fn in_turn(
+    turns: &Arc<tokio::sync::Mutex<()>>,
+    deadline: Duration,
+    record: impl FnOnce() + Send + 'static,
+) {
+    let turns = turns.clone();
+    let recorded = tokio::time::timeout(deadline, async move {
+        let turn = turns.lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            record();
+        })
+        .await
     });
-    if tokio::time::timeout(RECORD_DEADLINE, task).await.is_err() {
+    if recorded.await.is_err() {
         log::warn!("The player did not say where it is in time; going on without it");
     }
 }
@@ -111,23 +133,21 @@ pub fn begin_session(state: &AppState, channel_id: i64, episodes: Vec<String>) {
             episodes,
             last_playlist_pos: 0,
             last_entry_played: false,
+            film_past_end: false,
         });
     }
 }
 
 /// Records the session every few seconds, for as long as the app runs. A
-/// tick is skipped while the last one's save still waits on the player, so a
-/// player that stops answering never piles up waiting threads.
+/// tick is skipped while another recording still waits on the player.
 pub async fn run_recorder(state: AppState) {
-    static BUSY: AtomicBool = AtomicBool::new(false);
     let mut tick = tokio::time::interval(RECORD_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if BUSY.swap(true, Ordering::AcqRel) {
-            continue;
+        if state.recording.try_lock().is_ok() {
+            record_now(&state).await;
         }
-        record_within_deadline(&state, Some(&BUSY)).await;
     }
 }
 
@@ -163,4 +183,129 @@ pub async fn set_watched(
         )?)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::watch_later::save_channel;
+    use crate::db::test_helpers::{create_test_channel, create_test_playlist};
+    use crate::epg::test_support::{pool_in, TestDir};
+    use std::sync::mpsc;
+
+    #[tokio::test]
+    async fn recordings_are_stored_in_the_order_they_were_taken() {
+        let turns = Arc::default();
+        let stored = Arc::new(Mutex::new(Vec::new()));
+        let (older, newer) = (stored.clone(), stored.clone());
+        let deadline = Duration::from_secs(30);
+        tokio::join!(
+            in_turn(&turns, deadline, move || {
+                std::thread::sleep(Duration::from_millis(100));
+                older.lock().unwrap().push(89);
+            }),
+            in_turn(&turns, deadline, move || newer.lock().unwrap().push(91)),
+        );
+        assert_eq!(*stored.lock().unwrap(), [89, 91]);
+    }
+
+    #[tokio::test]
+    async fn a_player_that_does_not_answer_holds_nothing_up_past_the_deadline() {
+        let turns = Arc::default();
+        let deadline = Duration::from_millis(50);
+        let (answer, player) = mpsc::channel::<()>();
+        // A tick, whose read has no timeout of its own
+        in_turn(&turns, deadline, move || {
+            let _ = player.recv();
+        })
+        .await;
+        // Stop, meanwhile: it returns though the tick still waits
+        let ran = Arc::new(Mutex::new(false));
+        let stop = ran.clone();
+        in_turn(&turns, deadline, move || *stop.lock().unwrap() = true).await;
+        assert!(turns.try_lock().is_err(), "the tick keeps its turn");
+
+        // The player is killed, which ends the read
+        drop(answer);
+        in_turn(&turns, Duration::from_secs(30), || {}).await;
+        assert!(!*ran.lock().unwrap(), "given up, not run later");
+    }
+
+    fn at(percent: f64) -> impl FnOnce() -> Option<Snapshot> {
+        move || {
+            Some(Snapshot {
+                position: percent * 60.0,
+                duration: Some(6000.0),
+                playlist_pos: 0,
+            })
+        }
+    }
+
+    /// A saved film and the session playing it.
+    fn saved_film(dir: &TestDir) -> (Pool<SqliteConnectionManager>, Session) {
+        let pool = pool_in(dir, 1);
+        let conn = pool.get().unwrap();
+        let playlist_id = create_test_playlist(&conn, "One");
+        let channel_id = create_test_channel(&conn, playlist_id, "Heat (1995)");
+        conn.execute("UPDATE channels SET content_type = 'vod'", [])
+            .unwrap();
+        save_channel(&conn, channel_id, false, "2026-12-28T10:00:00.000Z").unwrap();
+        let session = Session {
+            id: 1,
+            channel_id,
+            episodes: Vec::new(),
+            last_playlist_pos: 0,
+            last_entry_played: false,
+            film_past_end: false,
+        };
+        (pool, session)
+    }
+
+    #[test]
+    fn a_film_is_finished_once_in_a_session() {
+        let dir = TestDir::new("progress-once");
+        let (pool, session) = saved_film(&dir);
+        let watching = Mutex::new(Some(session));
+        assert_eq!(record(&pool, &watching, at(89.0)).unwrap(), None);
+        let removed = record(&pool, &watching, at(91.0)).unwrap();
+        assert_eq!(removed.unwrap().title, "Heat (1995)");
+        assert!(watching.lock().unwrap().as_ref().unwrap().film_past_end);
+    }
+
+    #[test]
+    fn a_film_whose_end_could_not_be_saved_is_finished_by_the_next_recording() {
+        let dir = TestDir::new("progress-retry");
+        let (pool, session) = saved_film(&dir);
+        let watching = Mutex::new(Some(session));
+        pool.get()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON watch_progress
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        assert!(record(&pool, &watching, at(91.0)).is_err());
+        pool.get()
+            .unwrap()
+            .execute_batch("DROP TRIGGER refuse")
+            .unwrap();
+        assert!(record(&pool, &watching, at(92.0)).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_snapshot_taken_while_the_session_changed_is_dropped() {
+        let dir = TestDir::new("progress-changed");
+        let (pool, session) = saved_film(&dir);
+        let next = Session {
+            id: 2,
+            ..session.clone()
+        };
+        let watching = Mutex::new(Some(session));
+        let removed = record(&pool, &watching, || {
+            *watching.lock().unwrap() = Some(next.clone());
+            at(95.0)()
+        });
+        assert_eq!(removed.unwrap(), None);
+        assert_eq!(*watching.lock().unwrap(), Some(next));
+    }
 }

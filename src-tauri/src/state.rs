@@ -81,6 +81,10 @@ pub struct AppState {
     /// The film or episodes MPV plays, for watch progress (`playback::progress`);
     /// None for live TV or nothing.
     pub watching: Arc<Mutex<Option<crate::playback::progress::Session>>>,
+
+    /// Held while watch progress is recorded, from asking the player to
+    /// storing its answer, so that answers are stored in the order they came.
+    pub recording: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -104,6 +108,7 @@ impl AppState {
             epg_refreshing: Arc::new(Mutex::new(HashSet::new())),
             epg_pending_policy: Arc::new(Mutex::new(HashSet::new())),
             watching: Arc::new(Mutex::new(None)),
+            recording: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 }
