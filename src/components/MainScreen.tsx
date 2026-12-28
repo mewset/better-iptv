@@ -15,6 +15,7 @@ import {
   type TmdbCard,
   type TitleHit,
   type TmdbDetails,
+  type SaveTitle,
   type WatchLaterItem,
 } from '../lib/tauri';
 import { CategoryBar } from './CategoryBar';
@@ -37,6 +38,7 @@ import { Rail } from './Rail';
 import { TopBar } from './TopBar';
 import { Search, Star } from 'lucide-react';
 import DetailView from './DetailView';
+import { MissingTitleView } from './MissingTitleView';
 import Settings, { type SettingsHandle } from './Settings';
 import PinEntryModal from './modals/PinEntryModal';
 import ConfirmationModal from './modals/ConfirmationModal';
@@ -58,6 +60,7 @@ import { useNow } from '../hooks/useNow';
 import { startEpgEvents } from '../lib/epgEvents';
 import { startWatchLaterEvents } from '../lib/watchLaterEvents';
 import {
+  neighbourOf,
   readyTitles,
   rowsById,
   rowsUnderOtherNames,
@@ -153,9 +156,16 @@ const POSTER_TITLE_HEIGHT = 22;
 /** Which title a saved one or a TMDB hit is: films and series have ids of their own. */
 const tmdbKey = (title: { content_type: string; tmdb_id: number | null }) =>
   `${title.content_type}:${title.tmdb_id}`;
-/** Titles outside the library have no page yet. */
-const openMissing = () => {};
-const openMissingHit: (hit: TitleHit) => void = openMissing;
+/** A title outside the library whose page is open. */
+type MissingTitle = SaveTitle & { poster_url: string | null };
+const isMissing = (title: Channel | MissingTitle): title is MissingTitle => 'tmdb_id' in title;
+/** The saved title a page stands for, as the list has it now. */
+const savedItemOf = (title: Channel | MissingTitle): WatchLaterItem | undefined => {
+  const { items, byChannel } = useWatchLaterStore.getState();
+  return isMissing(title)
+    ? items.find((i) => tmdbKey(i) === tmdbKey(title))
+    : byChannel.get(title.id);
+};
 
 /**
  * How long a search waits after a key. Normally just over a frame: the letter
@@ -365,6 +375,8 @@ export default function MainScreen() {
 
   // The movie or series open in the detail view.
   const [detailChannel, setDetailChannel] = useState<Channel | null>(null);
+  // Or the title the library does not have; never both.
+  const [missingTitle, setMissingTitle] = useState<MissingTitle | null>(null);
   // The profile the title was opened under. A title belongs to one
   // provider: after a profile switch its id means nothing to the new one.
   const [detailPlaylistId, setDetailPlaylistId] = useState<number | null>(null);
@@ -390,11 +402,20 @@ export default function MainScreen() {
   const [pendingChannel, setPendingChannel] = useState<Channel | null>(null);
   // True when the PIN was asked for opening the detail view, not for playing.
   const [pendingOpen, setPendingOpen] = useState(false);
-  // The Watch later page: how to focus it again, where it was scrolled to
-  // and which of its titles was opened, while a title covers it.
+  // The Watch later page: how to focus it again, and where it was scrolled
+  // to, while a title covers it.
   const laterRef = useRef<WatchLaterHandle>(null);
   const laterScrollTop = useRef(0);
-  const laterOpenedId = useRef<number | null>(null);
+  // The saved titles of its two parts as they are listed now, and what to
+  // return to from the page that is open: the title, and its part of the
+  // list as it was then, for when the title has left it.
+  const laterParts = useRef<number[][]>([]);
+  const openedRef = useRef<{
+    title: Channel | MissingTitle;
+    section: Section;
+    laterId: number | null;
+    laterPart: number[];
+  } | null>(null);
   const parentRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<globalThis.HTMLInputElement>(null);
   const [showStalePrompt, setShowStalePrompt] = useState(false);
@@ -642,6 +663,9 @@ export default function MainScreen() {
         : NO_WAITING,
     [laterOn, laterItems, homeParental]
   );
+  useEffect(() => {
+    laterParts.current = [laterReady.map((t) => t.item.id), laterWaiting.map((i) => i.id)];
+  }, [laterReady, laterWaiting]);
   // Rows the backend knows and `channels` does not have yet are on their way:
   // with nothing else to show the page is loading, not empty.
   const laterStatus =
@@ -912,15 +936,34 @@ export default function MainScreen() {
   }, [kind, heroWarmupIds, homeCardIds, laterReady, visibleChannels]);
   useTmdbCards(visibleCardIds);
 
-  const openDetail = useCallback((channel: Channel) => {
-    // Every way into a title comes through here, so Watch later knows which
-    // of its cards to return to
-    laterOpenedId.current = useWatchLaterStore.getState().byChannel.get(channel.id)?.id ?? null;
-    setDetailChannel(channel);
+  /** Every way into a title's page comes through here, so Back knows which card to return to. */
+  const openDetail = useCallback((title: Channel | MissingTitle) => {
+    const laterId = savedItemOf(title)?.id ?? null;
+    openedRef.current = {
+      title,
+      section: usePlayerStore.getState().contentTypeFilter,
+      laterId,
+      laterPart: laterParts.current.find((ids) => laterId !== null && ids.includes(laterId)) ?? [],
+    };
+    setDetailChannel(isMissing(title) ? null : title);
+    setMissingTitle(isMissing(title) ? title : null);
     setDetailPlaylistId(usePlayerStore.getState().currentPlaylist?.id ?? null);
     setMatchOverride(null);
     setView('detail');
   }, []);
+  // A saved title TMDB never matched, whose row has left the library, has no
+  // page: a search shows what there is by that name.
+  const openWaiting = useCallback(
+    (item: WatchLaterItem) => {
+      if (item.tmdb_id !== null) {
+        openDetail({ ...item, tmdb_id: item.tmdb_id });
+        return;
+      }
+      setSearchQuery(item.title);
+      searchInputRef.current?.focus();
+    },
+    [openDetail, setSearchQuery]
+  );
 
   // Poster click: parental check, then the detail view (movies and series).
   const handleOpenTitle = useCallback(
@@ -1195,13 +1238,14 @@ export default function MainScreen() {
     items: hitItems,
     grid: { columns, windowRows },
     scrollerRef: parentRef,
-    onActivate: ({ hit }) => openMissingHit(hit),
+    onActivate: ({ hit }) => openDetail(hit),
     listKey,
     name: 'tmdb',
   });
 
   const closeDetail = useCallback(() => {
     setDetailChannel(null);
+    setMissingTitle(null);
     setDetailPlaylistId(null);
     setMatchOverride(null);
     setView('browse');
@@ -1222,17 +1266,56 @@ export default function MainScreen() {
       window.removeEventListener('pointerdown', onPointer, true);
     };
   }, []);
+  // The card is the one the page was opened from, or the one that stands for
+  // the title now: it may have been taken off the list or have arrived in the
+  // library meanwhile.
   const focusGrid = gridNav.focus;
+  const focusHits = hitNav.focus;
+  const tmdbResultsRef = useRef<HTMLDivElement>(null);
+  const focusOpened = (showRing: boolean) => {
+    const opened = openedRef.current;
+    if (!opened) return;
+    const { title, section, laterId, laterPart } = opened;
+    if (laterRef.current) {
+      const listed = new Set(laterParts.current.flat());
+      const now = savedItemOf(title)?.id ?? laterId;
+      const target =
+        now === null || listed.has(now)
+          ? now
+          : neighbourOf(laterId ?? now, laterPart, (id) => listed.has(id));
+      laterRef.current.focus(showRing, target);
+      return;
+    }
+    if (section !== contentTypeFilter) {
+      // Closed by going elsewhere: that list starts at its top
+      focusGrid(showRing);
+      return;
+    }
+    const isTitle = (hit: TitleHit) => isMissing(title) && tmdbKey(hit) === tmdbKey(title);
+    const hitIndex = shownHits.findIndex(isTitle);
+    if (hitIndex !== -1) {
+      focusHits(showRing, hitIndex);
+      return;
+    }
+    const rowIds = isMissing(title) ? (tmdbHits.find(isTitle)?.channel_ids ?? []) : [title.id];
+    if (filteredChannels.length > 0) {
+      const index = filteredChannels.findIndex((c) => rowIds.includes(c.id));
+      focusGrid(showRing, index === -1 ? undefined : index);
+    } else if (shownHits.length > 0) {
+      focusHits(showRing);
+    } else {
+      // TMDB is being asked again, and there is no card to return to
+      tmdbResultsRef.current?.focus({ preventScroll: true });
+    }
+  };
   const detailWasOpenRef = useRef(false);
   useEffect(() => {
     const open = view === 'detail';
-    if (detailWasOpenRef.current && !open) {
-      const showRing = lastInputRef.current === 'keyboard';
-      if (laterRef.current) laterRef.current.focus(showRing, laterOpenedId.current);
-      else focusGrid(showRing);
-    }
+    if (detailWasOpenRef.current && !open) focusOpened(lastInputRef.current === 'keyboard');
     detailWasOpenRef.current = open;
-  }, [view, focusGrid]);
+    // Only when a page closes, with what is on screen then
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
 
   const handleFixMatch = useCallback((channel: Channel, details: TmdbDetails) => {
     setMatchTarget({ channel, query: details.title ?? channel.name });
@@ -1251,12 +1334,13 @@ export default function MainScreen() {
   );
 
   // A profile switch closes the detail view. The render below already
-  // hides DetailView the moment the profiles differ, so it unmounts before
+  // hides the page the moment the profiles differ, so it unmounts before
   // its load effect could run with the new profile; this effect then resets
   // the state so the view is really back to browse.
   const currentPlaylistId = currentPlaylist?.id ?? null;
+  const pageTitle = detailChannel?.name ?? missingTitle?.title ?? null;
   const detailOpen =
-    view === 'detail' && detailChannel !== null && detailPlaylistId === currentPlaylistId;
+    view === 'detail' && pageTitle !== null && detailPlaylistId === currentPlaylistId;
   useEffect(() => {
     if (view === 'detail' && detailPlaylistId !== currentPlaylistId) closeDetail();
   }, [view, detailPlaylistId, currentPlaylistId, closeDetail]);
@@ -1326,20 +1410,18 @@ export default function MainScreen() {
     () => new Map(laterItems.filter((i) => i.tmdb_id !== null).map((i) => [tmdbKey(i), i])),
     [laterItems]
   );
-  const isSavedHit = useCallback(
-    (hit: TitleHit) => savedTmdbTitles.has(tmdbKey(hit)),
+  const isSavedTitle = useCallback(
+    (title: SaveTitle) => savedTmdbTitles.has(tmdbKey(title)),
     [savedTmdbTitles]
   );
   const saveForLater = useWatchLaterStore((s) => s.saveTitle);
-  const toggleHit = useCallback(
-    (hit: TitleHit) => {
-      const item = savedTmdbTitles.get(tmdbKey(hit));
-      void (item ? removeFromLater(item) : saveForLater(hit));
+  const toggleTitle = useCallback(
+    (title: SaveTitle) => {
+      const item = savedTmdbTitles.get(tmdbKey(title));
+      void (item ? removeFromLater(item) : saveForLater(title));
     },
     [savedTmdbTitles, removeFromLater, saveForLater]
   );
-  const tmdbResultsRef = useRef<HTMLDivElement>(null);
-  const focusHits = hitNav.focus;
   const showTmdbResults = useCallback(() => {
     tmdbResultsRef.current?.scrollIntoView({ block: 'start' });
     focusHits(true, 0);
@@ -1499,8 +1581,8 @@ export default function MainScreen() {
   if (view === 'settings') {
     title = 'Settings';
     subtitle = 'Ctrl+1–7 switches sections';
-  } else if (detailOpen && detailChannel) {
-    subtitle = detailChannel.name;
+  } else if (detailOpen) {
+    subtitle = pageTitle;
   }
 
   return (
@@ -1554,10 +1636,20 @@ export default function MainScreen() {
             onPlay={handlePlayChannel}
             onPlayEpisode={handlePlayEpisode}
             onToggleFavorite={toggleChannelFavorite}
+            savedForLater={savedForLaterIds.has(detailChannel.id)}
+            onToggleWatchLater={toggleWatchLater}
             isPlaying={isPlaying && currentChannel?.id === detailChannel.id}
             onFixMatch={handleFixMatch}
             onDetails={handleDetails}
             detailsOverride={matchOverride}
+          />
+        ) : detailOpen && missingTitle ? (
+          <MissingTitleView
+            key={tmdbKey(missingTitle)}
+            title={missingTitle}
+            saved={isSavedTitle(missingTitle)}
+            onToggle={() => toggleTitle(missingTitle)}
+            onBack={closeDetail}
           />
         ) : contentTypeFilter === 'home' && trimmedQuery === '' ? (
           <HomeView
@@ -1616,7 +1708,7 @@ export default function MainScreen() {
                 />
               )}
               onOpenReady={handleOpenTitle}
-              onOpenMissing={openMissing}
+              onOpenMissing={openWaiting}
               onRemove={removeFromLater}
               onSearch={() => searchInputRef.current?.focus()}
               findsMissing={tmdbStatus?.enabled ?? false}
@@ -1904,9 +1996,9 @@ export default function MainScreen() {
                     hits={shownHits}
                     columns={columns}
                     nav={hitNav}
-                    isSaved={isSavedHit}
-                    onToggle={toggleHit}
-                    onOpen={openMissingHit}
+                    isSaved={isSavedTitle}
+                    onToggle={toggleTitle}
+                    onOpen={openDetail}
                     onRetry={askTmdbAgain}
                   />
                 </div>

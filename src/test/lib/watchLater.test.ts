@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   isSavedVersion,
+  neighbourOf,
   pickVersion,
   readyTitles,
   rowsById,
@@ -160,5 +161,26 @@ describe('rowsUnderOtherNames', () => {
 
   it('adds nothing the search is narrowed away from', () => {
     expect(join([5], [], none)).toEqual([]);
+  });
+});
+
+describe('neighbourOf', () => {
+  const there =
+    (...ids: number[]) =>
+    (id: number) =>
+      ids.includes(id);
+
+  it('is the title that took its place, else the one before it', () => {
+    expect(neighbourOf(2, [1, 2, 3, 4], there(1, 3, 4))).toBe(3);
+    expect(neighbourOf(4, [1, 2, 3, 4], there(1, 2, 3))).toBe(3);
+  });
+
+  it('passes over titles that have left too', () => {
+    expect(neighbourOf(2, [1, 2, 3, 4], there(1, 4))).toBe(4);
+    expect(neighbourOf(3, [1, 2, 3], there(1))).toBe(1);
+  });
+
+  it('is nothing when none is left', () => {
+    expect(neighbourOf(1, [1], there())).toBeNull();
   });
 });

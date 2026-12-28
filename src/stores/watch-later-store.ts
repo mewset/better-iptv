@@ -7,7 +7,7 @@ import {
   saveChannelForLater,
   saveTitleForLater,
   type SavedTitle,
-  type TitleHit,
+  type SaveTitle,
   type WatchLaterItem,
 } from '../lib/tauri';
 import { isFourK } from '../lib/fourK';
@@ -39,7 +39,7 @@ interface WatchLaterState {
    */
   toggleChannel: (channel: Channel) => Promise<void>;
   /** Saves a TMDB title the library does not have. */
-  saveTitle: (hit: TitleHit) => Promise<void>;
+  saveTitle: (title: SaveTitle) => Promise<void>;
   remove: (item: WatchLaterItem) => Promise<void>;
   /**
    * The backend took a film off the list because it was watched. `unmark`
@@ -218,10 +218,10 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
     await reloadWatchLater();
   },
 
-  saveTitle: async (hit) => {
+  saveTitle: async (saving) => {
     const playlistId = currentPlaylistId();
     if (playlistId === null) return;
-    const { tmdb_id, content_type, title, original_title, year, poster_path } = hit;
+    const { tmdb_id, content_type, title, original_title, year, poster_path } = saving;
     try {
       await saveTitleForLater(playlistId, {
         tmdb_id,

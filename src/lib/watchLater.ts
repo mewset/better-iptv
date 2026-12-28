@@ -104,6 +104,22 @@ export function readyTitles(
 }
 
 /**
+ * Where the list's marker goes for a title that has left it: to the one that
+ * took its place in `order`, as the list was, else to the one before it.
+ * Null when none of them `isThere` any more.
+ */
+export function neighbourOf(
+  id: number,
+  order: number[],
+  isThere: (id: number) => boolean
+): number | null {
+  const at = order.indexOf(id);
+  const after = order.slice(at + 1);
+  const before = order.slice(0, Math.max(at, 0)).reverse();
+  return [...after, ...before].find(isThere) ?? null;
+}
+
+/**
  * The rows a search missed because the library names the title differently:
  * for each TMDB hit without a row among `results`, the version that opens.
  * `isShown` is what else narrows the search (category, parental hiding); an

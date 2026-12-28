@@ -479,7 +479,8 @@ describe('MainScreen: TMDB titles in the search', () => {
     key('ArrowRight');
     expect(marked()).toBe('Dune Drifter');
     key('Enter');
-    expect(marked()).toBe('Dune Drifter');
+    await wait(0);
+    expect(screen.getByRole('heading', { level: 1, name: 'Dune Drifter' })).toBeInTheDocument();
   });
 
   it('gives the arrows to the library’s results first, as the list page does', async () => {
@@ -550,6 +551,93 @@ describe('MainScreen: TMDB titles in the search', () => {
     await wait(0);
     expect(calls('remove_from_watch_later')[0][1]).toEqual({ id: 9 });
     expect(screen.getByRole('button', { name: 'Add Shrek 5 to Watch later' })).toBeInTheDocument();
+  });
+
+  describe('the page of a missing title', () => {
+    /** Without the rail, which has a button called Watch later too. */
+    const onPage = () => within(screen.getByRole('main'));
+    const grid = () => within(section()!).getByRole('grid');
+    /** By keyboard, as the marker shows only then. */
+    const openWithKeys = async () => {
+      fireEvent.click(screen.getByRole('button', { name: /more not in library/ }));
+      key('ArrowRight');
+      expect(marked()).toBe('Shrek the Halls');
+      key('Enter');
+      await wait(0);
+    };
+    beforeEach(() => {
+      movies = [titleHit(500, 'Shrek 5'), titleHit(501, 'Shrek the Halls')];
+    });
+
+    it('leads back to the search and the card it was opened from', async () => {
+      await search('shrek');
+      await openWithKeys();
+      expect(
+        screen.getByRole('heading', { level: 1, name: 'Shrek the Halls' })
+      ).toBeInTheDocument();
+      expect(screen.queryByRole('searchbox')).toBeNull();
+      expect(calls('get_tmdb_title')[0][1]).toEqual({ contentType: 'vod', tmdbId: 501 });
+
+      key('Escape');
+      expect(screen.getByRole('searchbox')).toHaveValue('shrek');
+      expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+      expect(grid()).toHaveFocus();
+      expect(marked()).toBe('Shrek the Halls');
+    });
+
+    it('opens with a click, and saves and takes off there', async () => {
+      await search('shrek');
+      fireEvent.click(within(section()!).getAllByRole('article')[0]);
+      await wait(0);
+      fireEvent.click(onPage().getByRole('button', { name: 'Watch later' }));
+      await wait(0);
+      expect(calls('save_title_for_later')[0][1]).toMatchObject({ hit: { tmdb_id: 500 } });
+      fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+      await wait(0);
+      expect(calls('remove_from_watch_later')[0][1]).toEqual({ id: 9 });
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      expect(grid()).toHaveAttribute('aria-activedescendant', 'tmdb-cell-500');
+    });
+
+    it('leads to the library’s card of a title that arrived meanwhile', async () => {
+      await search('shrek');
+      await openWithKeys();
+      refreshed = [...library, channel(51, 'Shrek the Halls')];
+      movies = [titleHit(500, 'Shrek 5'), titleHit(501, 'Shrek the Halls', { channel_ids: [51] })];
+      await act(() => reloadAfterPlaylistRefresh(1));
+      await wait(600);
+      expect(
+        screen.getByRole('heading', { level: 1, name: 'Shrek the Halls' })
+      ).toBeInTheDocument();
+
+      key('Escape');
+      await wait(0);
+      expect(missing()).toEqual(['Shrek 5']);
+      expect(cards()).toContain('Shrek the Halls');
+      expect(libraryGrid()).toHaveFocus();
+      expect(marked()).toBe('Shrek the Halls');
+    });
+
+    it('keeps the keyboard in the search when TMDB is still asked again', async () => {
+      movies = [titleHit(500, 'Dune: Part Three')];
+      await search('dune');
+      fireEvent.click(within(section()!).getAllByRole('article')[0]);
+      await wait(0);
+      await act(() => reloadAfterPlaylistRefresh(1));
+      key('Escape');
+      expect(section()).toHaveAttribute('aria-busy', 'true');
+      expect(document.activeElement).not.toBe(document.body);
+    });
+  });
+
+  it('leads back from a page to the library’s card it was opened from', async () => {
+    await search('shrek');
+    // On the card's own button: the grid never had the focus
+    fireEvent.click(within(libraryGrid()!).getAllByRole('article')[1]);
+    await wait(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(libraryGrid()).toHaveFocus();
+    expect(libraryGrid()).toHaveAttribute('aria-activedescendant', 'grid-cell-11');
   });
 
   it('tells a saved film from a series with the same TMDB id', async () => {
