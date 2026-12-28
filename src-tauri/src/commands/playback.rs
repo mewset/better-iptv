@@ -4,10 +4,10 @@ use crate::error::AppError;
 use crate::playback::controls::{self, PlayerControls};
 use crate::playback::mpv::PlayerWindow;
 use crate::playback::reconnect::{self, Reconnect};
-use crate::playback::{self, ipc, PlaybackSettings};
+use crate::playback::{self, ipc, queue, PlaybackSettings};
 use crate::state::{AppState, CurrentChannel};
 use log::{info, warn};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 const MPV_SETTING_KEYS: &[&str] = &[
@@ -81,6 +81,7 @@ pub fn build_playback_options(
         multiple_windows,
         controls: None,
         reconnect: None,
+        queue_script: None,
     })
 }
 
@@ -118,6 +119,18 @@ pub fn reconnect_script(data_dir: Option<&Path>, live: bool) -> Option<Reconnect
         Ok(script) => Some(Reconnect { script, live }),
         Err(e) => {
             warn!("Could not write the reconnect script, a lost stream will end: {e}");
+            None
+        }
+    }
+}
+
+/// The script that names queued episodes and resumes the first. Without it (it
+/// cannot be written) they still play, from the beginning.
+pub fn queue_script(data_dir: Option<&Path>) -> Option<PathBuf> {
+    match queue::install(data_dir?) {
+        Ok(script) => Some(script),
+        Err(e) => {
+            warn!("Could not write the queue script, episodes will not resume: {e}");
             None
         }
     }

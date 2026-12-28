@@ -8,24 +8,22 @@
 -- A click on the picture pauses, a double click goes fullscreen. ←/→ jump
 -- 10 s and ↑/↓ change the volume, unless the viewer's input.conf says otherwise.
 --
--- Options (script-opts, prefix biptv-player-): live (yes for live TV), series
--- (the series' name, for the pause screen) and episodes (a JSON list of the
--- queued episodes' titles, in playlist order).
+-- Options (script-opts, prefix biptv-player-): live (yes for live TV) and
+-- series (the series' name, for the pause screen). The queued episodes' titles
+-- are the playlist's.
 
 local assdraw = require 'mp.assdraw'
 local options = require 'mp.options'
-local utils = require 'mp.utils'
 local unpack = unpack or table.unpack
 
 -- A viewer who turned mpv's controls off (osc=no in mpv.conf) has others in
 -- their place, such as uosc: leave those alone
 if not mp.get_property_bool('osc', true) then return end
 
-local opts = { live = false, series = '', episodes = '' }
+local opts = { live = false, series = '' }
 options.read_options(opts, 'biptv-player')
 
 local FONT = 'Noto Sans'
-local episodes = utils.parse_json(opts.episodes) or {}
 
 ---------------------------------------------------------------------------
 -- Colours and drawing
@@ -590,7 +588,7 @@ local function draw_episodes_panel(ass, anchor_x, anchor_hovered)
   for i = 0, playlist_count() - 1 do
     table.insert(items, {
       id = 'episode-' .. i,
-      label = episodes[i + 1] or ('Episode ' .. (i + 1)),
+      label = prop('playlist/' .. i .. '/title', 'Episode ' .. (i + 1)),
       selected = i == pos,
       -- The one playing just closes the list: playing it again would restart it
       fn = function()
