@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  currentRow,
   isSavedVersion,
   neighbourOf,
   pickVersion,
@@ -182,5 +183,26 @@ describe('neighbourOf', () => {
 
   it('is nothing when none is left', () => {
     expect(neighbourOf(1, [1], there())).toBeNull();
+  });
+});
+
+describe('currentRow', () => {
+  it('is the row with the same id while that is still the title', () => {
+    expect(currentRow(hd, [film(2, 'Dune'), hd])).toBe(hd);
+  });
+
+  it('follows the title to a new id, past the film that took its old one', () => {
+    const moved = film(70, 'Dune');
+    expect(currentRow(hd, [film(7, 'Alien'), moved])).toBe(moved);
+  });
+
+  it('tells a series and a 4K version of the same name apart', () => {
+    const series: Channel = { ...film(70, 'Dune'), content_type: 'series' };
+    const inFourK: Channel = { ...film(71, 'Dune'), group_name: '4K' };
+    expect(currentRow(hd, [series, inFourK])).toBeNull();
+  });
+
+  it('is nothing when the title has left', () => {
+    expect(currentRow(hd, [other])).toBeNull();
   });
 });

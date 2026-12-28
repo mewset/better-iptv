@@ -25,6 +25,24 @@ export function pickVersion(
   return best;
 }
 
+/**
+ * The row a title has in the library now; null when it has left it. A refresh
+ * can give a title a new id, and its old id to another title, so the row goes
+ * by what the title is: its id counts only while it still names that title.
+ */
+export function currentRow(title: Channel, channels: Channel[]): Channel | null {
+  const fourK = isFourK(title);
+  let found: Channel | null = null;
+  for (const c of channels) {
+    if (c.name !== title.name || c.content_type !== title.content_type) continue;
+    // The group alone can tell the 4K version from the other
+    if (isFourK(c) !== fourK) continue;
+    if (c.id === title.id) return c;
+    found ??= c;
+  }
+  return found;
+}
+
 /** Whether `channel` is a version of the saved title, of the kind that opens. */
 export function isSavedVersion(
   item: WatchLaterItem,

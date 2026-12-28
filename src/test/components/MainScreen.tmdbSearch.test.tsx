@@ -8,12 +8,14 @@ import { useWatchLaterStore } from '../../stores/watch-later-store';
 import type { TitleHit, WatchLaterItem } from '../../lib/tauri';
 import type { Channel, Playlist } from '../../types';
 import { reloadAfterPlaylistRefresh } from '../../lib/afterPlaylistRefresh';
+import { inView, layOutCards } from '../layout';
 import { renderSettled } from '../renderSettled';
 import { savedItem, titleHit, waitingItem } from '../watchLaterFixtures';
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
 }));
+const scrollToIndex = vi.hoisted(() => vi.fn());
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
     getVirtualItems: () =>
@@ -21,6 +23,7 @@ vi.mock('@tanstack/react-virtual', () => ({
     getTotalSize: () => count * 300,
     measureElement: () => {},
     measure: () => {},
+    scrollToIndex,
     range: count > 0 ? { startIndex: 0, endIndex: count - 1 } : null,
   }),
 }));
@@ -318,7 +321,7 @@ describe('MainScreen: TMDB titles in the search', () => {
     expect(screen.queryByText(/No matches/)).toBeNull();
   });
 
-  it('says that TMDB did not answer under Live TV too, and nothing else of it', async () => {
+  it('says that TMDB did not answer under a Movies search’s Live TV tab too, and nothing else of it', async () => {
     fails = true;
     await renderSettled(<MainScreen />);
     await type('svt1');
@@ -342,6 +345,14 @@ describe('MainScreen: TMDB titles in the search', () => {
     expect(again).not.toBeInTheDocument();
     expect(document.body).not.toHaveFocus();
     expect(document.activeElement).toContainElement(section());
+
+    // Its titles take the focus over, or the arrows would do nothing
+    fails = false;
+    await answer();
+    const titles = within(section()!).getByRole('grid');
+    expect(titles).toHaveFocus();
+    // Without the ring: the mouse pressed the button
+    expect(titles).toHaveAttribute('aria-activedescendant', 'tmdb-cell-500');
   });
 
   it('waits for the typing itself to rest, also where the library is searched later', async () => {
@@ -553,6 +564,90 @@ describe('MainScreen: TMDB titles in the search', () => {
     expect(screen.getByRole('button', { name: 'Add Shrek 5 to Watch later' })).toBeInTheDocument();
   });
 
+  describe('a search made under Live TV', () => {
+    const nothingOfTmdb = () => {
+      expect(section()).toBeNull();
+      expect(screen.queryByText(/TMDB/)).toBeNull();
+      expect(screen.queryByText(/not in library/i)).toBeNull();
+    };
+    const goTo = (contentTypeFilter: 'live' | 'vod') =>
+      act(() => usePlayerStore.setState({ contentTypeFilter }));
+    beforeEach(() => {
+      usePlayerStore.setState({ contentTypeFilter: 'live' });
+    });
+
+    it('stays in the app, whichever tab is chosen', async () => {
+      await renderSettled(<MainScreen />);
+      await type('s');
+      await type('sv');
+      nothingOfTmdb();
+      await type('shrek');
+      nothingOfTmdb();
+      await answer();
+      chooseTab(/Series/);
+      await wait(2000);
+      chooseTab(/Movies/);
+      await wait(2000);
+      expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+      nothingOfTmdb();
+      expect(asked()).toEqual([]);
+    });
+
+    it('says No matches at once, and nothing about a TMDB that is off or out of reach', async () => {
+      fails = true;
+      await renderSettled(<MainScreen />);
+      await type('zzqx');
+      expect(screen.getByText(/No matches for/)).toBeInTheDocument();
+      await wait(2000);
+      nothingOfTmdb();
+      act(() =>
+        usePlayerStore.setState({
+          tmdbStatus: {
+            enabled: false,
+            has_user_key: false,
+            has_shared_key: true,
+            user_key_rejected: false,
+            shared_key_rejected: false,
+            language: 'en-US',
+            background_enrich: false,
+            background_progress: null,
+          },
+        })
+      );
+      await wait(2000);
+      expect(screen.getByText(/No matches for/)).toBeInTheDocument();
+      nothingOfTmdb();
+      expect(asked()).toEqual([]);
+    });
+
+    it('is asked about once when it goes on under Movies', async () => {
+      await search('shrek');
+      expect(asked()).toEqual([]);
+      goTo('vod');
+      expect(screen.getByText('Searching TMDB…')).toBeInTheDocument();
+      await answer();
+      await wait(2000);
+      expect(missing()).toEqual(['Shrek 5']);
+      expect(asked()).toEqual(['shrek']);
+    });
+
+    it('shows nothing of an answer that was on screen under Movies', async () => {
+      // Also not the film that TMDB found under another name
+      movies = [titleHit(500, 'Shrek 5'), titleHit(120, 'Ringen', { channel_ids: [20] })];
+      goTo('vod');
+      await search('shrek');
+      expect(missing()).toEqual(['Shrek 5']);
+      expect(cards()).toEqual(['Shrek', 'Shrek 2', 'Sagan om ringen']);
+      goTo('live');
+      nothingOfTmdb();
+      chooseTab(/Movies/);
+      await wait(2000);
+      expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+      nothingOfTmdb();
+      expect(asked()).toEqual(['shrek']);
+    });
+  });
+
   describe('the page of a missing title', () => {
     /** Without the rail, which has a button called Watch later too. */
     const onPage = () => within(screen.getByRole('main'));
@@ -619,14 +714,86 @@ describe('MainScreen: TMDB titles in the search', () => {
     });
 
     it('keeps the keyboard in the search when TMDB is still asked again', async () => {
-      movies = [titleHit(500, 'Dune: Part Three')];
+      movies = [titleHit(500, 'Dune: Part Three'), titleHit(501, 'Dune Drifter')];
       await search('dune');
-      fireEvent.click(within(section()!).getAllByRole('article')[0]);
+      fireEvent.click(within(section()!).getAllByRole('article')[1]);
       await wait(0);
       await act(() => reloadAfterPlaylistRefresh(1));
       key('Escape');
       expect(section()).toHaveAttribute('aria-busy', 'true');
       expect(document.activeElement).not.toBe(document.body);
+
+      await answer();
+      expect(grid()).toHaveFocus();
+      expect(marked()).toBe('Dune Drifter');
+      key('ArrowLeft');
+      expect(marked()).toBe('Dune: Part Three');
+    });
+  });
+
+  describe('in results that are scrolled', () => {
+    beforeEach(() => {
+      layOutCards();
+      scrollToIndex.mockClear();
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('brings the card of a title that arrived into view', async () => {
+      await search('shrek');
+      fireEvent.click(within(section()!).getAllByRole('article')[0]);
+      await wait(0);
+      // First of eight, where it was the third card before
+      refreshed = [
+        channel(9, 'Shrek 5'),
+        ...library,
+        ...Array.from({ length: 5 }, (_, i) => channel(60 + i, `Shrek special ${i}`)),
+      ];
+      movies = [titleHit(500, 'Shrek 5', { channel_ids: [9] })];
+      await act(() => reloadAfterPlaylistRefresh(1));
+      await wait(600);
+      key('Escape');
+      expect(marked()).toBe('Shrek 5');
+      expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'auto' });
+    });
+
+    it('brings a missing title into view that more results pushed down', async () => {
+      await search('shrek');
+      fireEvent.click(within(section()!).getAllByRole('article')[0]);
+      await wait(0);
+      refreshed = [
+        ...library,
+        ...Array.from({ length: 5 }, (_, i) => channel(60 + i, `Shrek special ${i}`)),
+      ];
+      await act(() => reloadAfterPlaylistRefresh(1));
+      await wait(600);
+      key('Escape');
+      expect(marked()).toBe('Shrek 5');
+      expect(inView(document.getElementById('tmdb-cell-500')!)).toBe(true);
+    });
+
+    it('stops at the last row of the library, not at the end of the page', async () => {
+      await search('shrek');
+      vi.mocked(globalThis.Element.prototype.scrollIntoView).mockClear();
+      const rows = screen.getAllByRole('grid')[0];
+      act(() => rows.focus());
+      key('End');
+      expect(scrollToIndex).not.toHaveBeenCalled();
+      expect(vi.mocked(globalThis.Element.prototype.scrollIntoView).mock.contexts).toEqual([
+        document.getElementById(rows.getAttribute('aria-activedescendant')!),
+      ]);
+    });
+
+    it('scrolls nowhere for a card that has not moved', async () => {
+      await search('shrek');
+      vi.mocked(globalThis.Element.prototype.scrollIntoView).mockClear();
+      fireEvent.click(within(section()!).getAllByRole('article')[0]);
+      await wait(0);
+      key('Escape');
+      expect(marked()).toBe('Shrek 5');
+      expect(scrollToIndex).not.toHaveBeenCalled();
+      expect(globalThis.Element.prototype.scrollIntoView).not.toHaveBeenCalled();
     });
   });
 

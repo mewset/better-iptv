@@ -1,12 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import MainScreen from '../../components/MainScreen';
 import { usePlayerStore } from '../../stores/player-store';
 import { useEpgStore } from '../../stores/epg-store';
 import { useWatchLaterStore } from '../../stores/watch-later-store';
-import type { WatchLaterItem } from '../../lib/tauri';
+import type { TmdbDetails, WatchLaterItem } from '../../lib/tauri';
 import type { Channel, Playlist } from '../../types';
+import { inView, layOutCards } from '../layout';
 import { renderSettled, settle } from '../renderSettled';
 import { savedItem, waitingItem } from '../watchLaterFixtures';
 
@@ -385,6 +386,79 @@ describe('MainScreen: Watch later', () => {
       expect(activeCard(await ready())).toBe('grid-cell-5');
     });
 
+    describe('in a list that is scrolled', () => {
+      beforeEach(layOutCards);
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+      const region = () => screen.getByRole('region', { name: 'Watch later' });
+      const scrollTo = (top: number) => {
+        region().scrollTop = top;
+        fireEvent.scroll(region());
+      };
+      const card = (id: number) => document.getElementById(`grid-cell-${id}`)!;
+
+      it('brings the card into view when the title is at the top now', async () => {
+        await renderSettled(<MainScreen />);
+        await missing();
+        scrollTo(600);
+        await open('Gollum');
+        list = list.map((i) => (i.id === 7 ? { ...i, state: 'new', channel_ids: [70] } : i));
+        await act(async () => {
+          usePlayerStore.getState().setChannels([...library, channel(70, 'Gollum')]);
+          await useWatchLaterStore.getState().load(1);
+        });
+        await back();
+        expect(activeCard(await ready())).toBe('grid-cell-7');
+        expect(inView(card(7))).toBe(true);
+      });
+
+      it('brings the card into view when the title was saved again', async () => {
+        await renderSettled(<MainScreen />);
+        await missing();
+        scrollTo(600);
+        await open('Gollum');
+        fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+        await settle();
+        fireEvent.click(onPage().getByRole('button', { name: 'Watch later' }));
+        await settle();
+        await back();
+        expect(activeCard(await missing())).toBe('grid-cell-77');
+        expect(inView(card(77))).toBe(true);
+      });
+
+      it('leaves the list where it was for a card that has not moved, cut off or not', async () => {
+        await renderSettled(<MainScreen />);
+        await missing();
+        scrollTo(450);
+        expect(inView(card(5))).toBe(false);
+        await open('Shrek 5');
+        await back();
+        expect(activeCard(await missing())).toBe('grid-cell-5');
+        expect(region().scrollTop).toBe(450);
+      });
+    });
+
+    it('is not touched by the late details of the page before it', async () => {
+      const answers = new Map<number, (d: Partial<TmdbDetails>) => void>();
+      const answer = mockedInvoke.getMockImplementation()!;
+      mockedInvoke.mockImplementation((cmd, args) =>
+        cmd === 'get_tmdb_title'
+          ? new Promise((resolve) => answers.set((args as { tmdbId: number }).tmdbId, resolve))
+          : answer(cmd, args)
+      );
+      const details = (title: string) => ({ title, genres: [], overview: `About ${title}` });
+      await renderSettled(<MainScreen />);
+      await open('Shrek 5');
+      await back();
+      await open('Gollum');
+      await act(async () => answers.get(700)!(details('Gollum')));
+      await act(async () => answers.get(500)!(details('Shrek 5')));
+      expect(screen.getByRole('heading', { level: 1, name: 'Gollum' })).toBeInTheDocument();
+      expect(screen.getByText('About Gollum')).toBeInTheDocument();
+      expect(screen.queryByText('About Shrek 5')).toBeNull();
+    });
+
     it('closes when the toast shows the list', async () => {
       await renderSettled(<MainScreen />);
       await open('Shrek 5');
@@ -435,6 +509,64 @@ describe('MainScreen: Watch later', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(await ready()).toHaveFocus();
     expect(await ready()).toHaveAttribute('aria-activedescendant', 'grid-cell-4');
+  });
+
+  describe('a page that is open while the library is refreshed', () => {
+    const bookmark = () =>
+      within(screen.getByRole('main')).queryByRole('button', { name: /(to|from) Watch later$/ });
+    const openArrival = async () => {
+      usePlayerStore.setState({ contentTypeFilter: 'vod' });
+      await renderSettled(<MainScreen />);
+      const movies = await screen.findByRole('grid', { name: 'Movies' });
+      fireEvent.click(within(movies).getAllByRole('article')[0]);
+      await settle();
+    };
+    const refresh = (channels: Channel[]) =>
+      act(async () => {
+        usePlayerStore.getState().setChannels(channels);
+        await useWatchLaterStore.getState().load(1);
+      });
+
+    it('has no bookmark for another film that took over the id', async () => {
+      await openArrival();
+      list = [savedItem(1, 'Moonfall', { channel_ids: [10] })];
+      await refresh([channel(10, 'Moonfall'), channel(20, 'Heat')]);
+      expect(screen.getByRole('heading', { level: 1, name: 'Arrival' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument();
+      expect(bookmark()).toBeNull();
+    });
+
+    it('saves the film itself when its id went to another one', async () => {
+      await openArrival();
+      list = [savedItem(1, 'Moonfall', { channel_ids: [10] })];
+      await refresh([channel(10, 'Moonfall'), channel(60, 'Arrival')]);
+      expect(bookmark()).toHaveAccessibleName('Add to Watch later');
+      fireEvent.click(bookmark()!);
+      await settle();
+      expect(calls('save_channel_for_later')[0][1]).toEqual({ channelId: 60, fourK: false });
+      expect(calls('remove_from_watch_later')).toHaveLength(0);
+    });
+
+    it('takes the film off under its new id', async () => {
+      await openArrival();
+      expect(bookmark()).toHaveAccessibleName('Remove from Watch later');
+      list = [savedItem(1, 'Arrival', { channel_ids: [60] }), savedItem(2, 'Heat')];
+      await refresh([channel(20, 'Heat'), channel(60, 'Arrival')]);
+      expect(bookmark()).toHaveAccessibleName('Remove from Watch later');
+      fireEvent.click(bookmark()!);
+      await settle();
+      expect(calls('remove_from_watch_later')[0][1]).toEqual({ id: 1 });
+    });
+
+    it('leads back to the film under its new id', async () => {
+      await openArrival();
+      await refresh([channel(10, 'Moonfall'), channel(20, 'Heat'), channel(60, 'Arrival')]);
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      expect(await screen.findByRole('grid', { name: 'Movies' })).toHaveAttribute(
+        'aria-activedescendant',
+        'grid-cell-60'
+      );
+    });
   });
 
   it('leaves the marker behind when a page closes into another section', async () => {

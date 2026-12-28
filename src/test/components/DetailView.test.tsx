@@ -137,7 +137,13 @@ describe('DetailView: the bookmark', () => {
     expect(star.nextElementSibling).toBe(bookmark);
     expect(bookmark.querySelector('.fill-current')).toBeNull();
     fireEvent.click(bookmark);
-    expect(props.onToggleWatchLater).toHaveBeenCalledWith(channel);
+    expect(props.onToggleWatchLater).toHaveBeenCalledOnce();
+  });
+
+  it('is not there for a title that has left the library', async () => {
+    renderMovie(off, { onToggleWatchLater: undefined });
+    await screen.findByRole('button', { name: 'Add to favorites' });
+    expect(screen.queryByRole('button', { name: /Watch later/ })).toBeNull();
   });
 
   it('is lit for a saved title', async () => {

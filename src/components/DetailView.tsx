@@ -53,7 +53,8 @@ interface DetailViewProps {
   onToggleFavorite: (channelId: number, currentValue?: boolean) => void;
   /** Whether the bookmark is lit: this version is on the Watch later list. */
   savedForLater: boolean;
-  onToggleWatchLater: (channel: Channel) => void;
+  /** Absent: the bookmark is not shown. */
+  onToggleWatchLater?: () => void;
   isPlaying: boolean;
   /** Opens the manual re-match flow. Absent: the button is not shown. */
   onFixMatch?: (channel: Channel, details: TmdbDetails) => void;
@@ -500,18 +501,20 @@ export default function DetailView({
               aria-hidden="true"
             />
           </button>
-          <button
-            type="button"
-            aria-label={savedForLater ? 'Remove from Watch later' : 'Add to Watch later'}
-            title={savedForLater ? 'Remove from Watch later' : 'Watch later'}
-            onClick={() => onToggleWatchLater(channel)}
-            className="flex h-11 w-11 items-center justify-center rounded-xl border border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <Bookmark
-              className={`h-5 w-5 ${savedForLater ? 'fill-current text-accent-text' : 'text-text-muted'}`}
-              aria-hidden="true"
-            />
-          </button>
+          {onToggleWatchLater && (
+            <button
+              type="button"
+              aria-label={savedForLater ? 'Remove from Watch later' : 'Add to Watch later'}
+              title={savedForLater ? 'Remove from Watch later' : 'Watch later'}
+              onClick={onToggleWatchLater}
+              className="flex h-11 w-11 items-center justify-center rounded-xl border border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Bookmark
+                className={`h-5 w-5 ${savedForLater ? 'fill-current text-accent-text' : 'text-text-muted'}`}
+                aria-hidden="true"
+              />
+            </button>
+          )}
           {!isSeries && (
             <button
               type="button"
