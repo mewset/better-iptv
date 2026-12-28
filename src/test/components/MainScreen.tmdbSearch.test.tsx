@@ -358,6 +358,53 @@ describe('MainScreen: TMDB titles in the search', () => {
     expect(asked()).toEqual(['dune']);
   });
 
+  it('does not send half a title while a space is typed', async () => {
+    await renderSettled(<MainScreen />);
+    box('star');
+    await wait(490);
+    box('star ');
+    await wait(100);
+    box('star wars');
+    await wait(500);
+    expect(asked()).toEqual(['star wars']);
+  });
+
+  it('asks again after another profile was used, for what a refresh brought meanwhile', async () => {
+    const goTo = (playlist: Playlist & { id: number }, channels: Channel[]) =>
+      act(() => {
+        usePlayerStore.getState().setCurrentPlaylist(playlist);
+        usePlayerStore.getState().setActiveProfileId(playlist.id);
+        usePlayerStore.getState().setChannels(channels);
+      });
+    await search('shrek');
+    expect(missing()).toEqual(['Shrek 5']);
+    box('');
+    await wait(50);
+    goTo({ ...home, id: 2, name: 'Cabin' }, [channel(90, 'Heat')]);
+    await act(() => reloadAfterPlaylistRefresh(1));
+    movies = [titleHit(500, 'Shrek 5', { channel_ids: [50] })];
+    goTo({ ...home, id: 1 }, [...library, channel(50, 'Shrek 5')]);
+    await type('shrek');
+    expect(within(section()!).queryByText('Shrek 5')).toBeNull();
+    await answer();
+    expect(cards()).toEqual(['Shrek', 'Shrek 2', 'Shrek 5']);
+    expect(section()).toBeNull();
+    expect(asked()).toEqual(['shrek', 'shrek']);
+  });
+
+  it('forgets a failure with the search it belongs to', async () => {
+    fails = true;
+    await search('shrek');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    fails = false;
+    box('');
+    await wait(50);
+    await type('shrek');
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    await answer();
+    expect(missing()).toEqual(['Shrek 5']);
+  });
+
   it('asks nothing when the search is emptied or left just before', async () => {
     usePlayerStore.getState().setChannels(longLibrary());
     await renderSettled(<MainScreen />);

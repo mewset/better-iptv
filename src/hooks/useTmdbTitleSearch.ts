@@ -1,29 +1,35 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePlayerStore } from '../stores/player-store';
 import { searchTmdbTitles, type TitleHit } from '../lib/tauri';
 import { logger } from '../lib/logger';
 
-/** How long the query must rest: everyone without a key of their own shares one. */
+/** How long the search box must rest: everyone without a key of their own shares one. */
 const TMDB_PAUSE_MS = 500;
 const MIN_QUERY_LENGTH = 2;
 
 export type TmdbSearchStatus = 'idle' | 'loading' | 'ok' | 'off' | 'error';
 
 interface TitleAnswer {
-  /** The question it answers. */
-  key: string;
   status: 'ok' | 'off' | 'error';
   movies: TitleHit[];
   series: TitleHit[];
 }
 
 const NO_HITS: TitleHit[] = [];
+/** The answers of one search, by the question they answer. */
+type Answers = ReadonlyMap<string, TitleAnswer>;
+const NO_ANSWERS: Answers = new Map();
 
 /**
  * Movies and series on TMDB for a search. TMDB is asked about `typed`, what
  * the search box holds, once it has rested. What comes back is the answer for
  * `shown`, the query whose library results are on screen, which can be a
  * little behind: until there is one the status is `loading`.
+ *
+ * An answer lives as long as the search it was asked in, so an edit taken
+ * back finds it again. An emptied box (the caller empties `typed` where there
+ * is nothing to search) or another profile ends the search: the library may
+ * have changed before the next one, and a failure is worth another try.
  */
 export function useTmdbTitleSearch(
   typed: string,
@@ -34,25 +40,40 @@ export function useTmdbTitleSearch(
   const off = usePlayerStore((s) => s.tmdbStatus?.enabled === false);
   // Which rows are a title is part of the answer, so a refresh outdates it
   const refreshes = usePlayerStore((s) => s.playlistRefreshes);
-  const [attempt, setAttempt] = useState(0);
-  const [answer, setAnswer] = useState<TitleAnswer | null>(null);
+  const [answers, setAnswers] = useState(NO_ANSWERS);
+
+  const text = typed.trim();
+  const open = text !== '';
+  // The old answers go where a search begins, not where one ends: the results
+  // of an emptied box stay on screen for a moment, and TMDB's go with them
+  const [search, setSearch] = useState({ number: 0, open: false, playlistId });
+  if (search.open !== open || search.playlistId !== playlistId) {
+    const begins = open || search.playlistId !== playlistId;
+    setSearch({ number: search.number + (begins ? 1 : 0), open, playlistId });
+    if (begins) setAnswers(NO_ANSWERS);
+  }
 
   /** Names the question a query stands for now; null when there is none to ask. */
   const keyOf = (query: string) =>
     off || playlistId === null || query.trim().length < MIN_QUERY_LENGTH
       ? null
-      : `${playlistId}\n${refreshes}\n${attempt}\n${query.trim()}`;
+      : `${search.number}\n${refreshes}\n${query.trim()}`;
 
-  const text = typed.trim();
   const key = keyOf(typed);
-  const answeredKey = answer?.key ?? null;
+  const answered = key !== null && answers.has(key);
+  /** The question TMDB is thinking about, unless another took its place. */
+  const askedKey = useRef<string | null>(null);
   useEffect(() => {
-    if (key === null || playlistId === null || key === answeredKey) return;
-    let current = true;
-    const settle = (result: Omit<TitleAnswer, 'key'>) => {
-      if (current) setAnswer({ key, ...result });
+    if (askedKey.current !== key) askedKey.current = null;
+    if (key === null || playlistId === null) return;
+    if (answered || key === askedKey.current) return;
+    const settle = (answer: TitleAnswer) => {
+      if (askedKey.current !== key) return;
+      askedKey.current = null;
+      setAnswers((all) => new Map(all).set(key, answer));
     };
     const timer = setTimeout(() => {
+      askedKey.current = key;
       searchTmdbTitles(playlistId, text)
         .then(({ enabled, movies, series }) =>
           settle({ status: enabled ? 'ok' : 'off', movies, series })
@@ -62,16 +83,17 @@ export function useTmdbTitleSearch(
           settle({ status: 'error', movies: NO_HITS, series: NO_HITS });
         });
     }, TMDB_PAUSE_MS);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [key, answeredKey, playlistId, text]);
-
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+    return () => clearTimeout(timer);
+    // `typed`, not only its trimmed text: every edit starts the wait anew
+  }, [key, answered, playlistId, typed, text]);
 
   const shownKey = keyOf(shown);
-  const current = shownKey !== null && shownKey === answeredKey ? answer : null;
+  const current = shownKey === null ? undefined : answers.get(shownKey);
+  /** Forgets the answer on screen, which asks for a new one. */
+  const retry = useCallback(
+    () => setAnswers((all) => new Map([...all].filter(([k]) => k !== shownKey))),
+    [shownKey]
+  );
   return {
     status:
       off && shown.trim() !== ''

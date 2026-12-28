@@ -124,4 +124,84 @@ describe('useTmdbTitleSearch', () => {
     await wait(1000);
     expect(asked()).toHaveLength(1);
   });
+
+  it('waits again after a space, which leaves the query the same', async () => {
+    const { result, rerender } = search('star');
+    await wait(490);
+    rerender({ q: 'star ', id: 1 });
+    await wait(100);
+    rerender({ q: 'star wars', id: 1 });
+    await wait(499);
+    expect(asked()).toEqual([]);
+    await wait(1);
+    expect(asked()).toEqual([{ playlistId: 1, query: 'star wars' }]);
+    // A space after the answer changes nothing
+    rerender({ q: 'star wars ', id: 1 });
+    expect(result.current.movies[0].title).toBe('star wars');
+    await wait(1000);
+    expect(asked()).toHaveLength(1);
+  });
+
+  it('keeps waiting for the answer it asked for when only a space is typed', async () => {
+    let settle: (value: TitleSearch) => void = () => {};
+    mockedInvoke.mockImplementation(() => new Promise((resolve) => (settle = resolve)));
+    const { result, rerender } = search('star');
+    await wait(500);
+    rerender({ q: 'star ', id: 1 });
+    await wait(1000);
+    await act(async () => settle(found('star')));
+    expect(result.current.movies[0].title).toBe('star');
+    expect(asked()).toHaveLength(1);
+  });
+
+  it('uses the answer again when an edit is taken back, late answer or not', async () => {
+    const { result, rerender } = search('alien');
+    await wait(500);
+    let settle: (value: TitleSearch) => void = () => {};
+    mockedInvoke.mockImplementation(() => new Promise((resolve) => (settle = resolve)));
+    rerender({ q: 'aliens', id: 1 });
+    await wait(500);
+    rerender({ q: 'alien', id: 1 });
+    expect(result.current.movies[0].title).toBe('alien');
+    await act(async () => settle(found('aliens')));
+    await wait(1000);
+    expect(result.current.movies[0].title).toBe('alien');
+    expect(asked()).toHaveLength(2);
+  });
+
+  it('keeps every answer of the search, not only the last', async () => {
+    const { result, rerender } = search('alien');
+    await wait(500);
+    rerender({ q: 'aliens', id: 1 });
+    await wait(500);
+    rerender({ q: 'alien', id: 1 });
+    expect(result.current.movies[0].title).toBe('alien');
+    await wait(1000);
+    expect(asked()).toHaveLength(2);
+  });
+
+  it('asks again for the same query once the box was emptied', async () => {
+    mockedInvoke.mockRejectedValueOnce(new Error('no answer'));
+    const { result, rerender } = search('alien');
+    await wait(500);
+    expect(result.current.status).toBe('error');
+    for (const answered of [2, 3]) {
+      rerender({ q: '', id: 1 });
+      rerender({ q: 'alien', id: 1 });
+      expect(result.current).toMatchObject({ status: 'loading', movies: [] });
+      await wait(500);
+      expect(result.current.status).toBe('ok');
+      expect(asked()).toHaveLength(answered);
+    }
+  });
+
+  it('asks again after a visit to another profile', async () => {
+    const { result, rerender } = search('alien');
+    await wait(500);
+    rerender({ q: 'alien', id: 2 });
+    rerender({ q: 'alien', id: 1 });
+    expect(result.current).toMatchObject({ status: 'loading', movies: [] });
+    await wait(500);
+    expect(asked()).toHaveLength(2);
+  });
 });
