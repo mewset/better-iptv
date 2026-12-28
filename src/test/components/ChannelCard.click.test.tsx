@@ -77,3 +77,30 @@ describe('ChannelCard click targets', () => {
     ]);
   });
 });
+
+describe('ChannelCard and Watch later', () => {
+  it('bookmarks a movie without playing it', () => {
+    const onToggleWatchLater = vi.fn();
+    const film: Channel = { ...channel, name: 'Dune', content_type: 'vod' };
+    const { onPlay } = renderCard({ channel: film, onToggleWatchLater });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Dune to Watch later' }));
+    expect(onToggleWatchLater).toHaveBeenCalledWith(film);
+    expect(onPlay).not.toHaveBeenCalled();
+  });
+
+  it('says that a saved series can be removed', () => {
+    renderCard({
+      channel: { ...channel, name: 'Dark', content_type: 'series' },
+      onToggleWatchLater: vi.fn(),
+      savedForLater: true,
+    });
+    expect(
+      screen.getByRole('button', { name: 'Remove Dark from Watch later' })
+    ).toBeInTheDocument();
+  });
+
+  it('never has a bookmark on a live channel', () => {
+    renderCard({ onToggleWatchLater: vi.fn(), savedForLater: true });
+    expect(screen.queryByRole('button', { name: /Watch later/ })).toBeNull();
+  });
+});

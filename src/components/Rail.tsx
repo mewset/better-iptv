@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import {
+  Bookmark,
   CalendarRange,
   Clapperboard,
   Film,
@@ -31,6 +32,7 @@ const SECTIONS: Array<{ value: Section; label: string; Icon: LucideIcon }> = [
   { value: 'vod', label: 'Movies', Icon: Film },
   { value: 'series', label: 'Series', Icon: Clapperboard },
   { value: 'favorites', label: 'Favorites', Icon: Star },
+  { value: 'later', label: 'Watch later', Icon: Bookmark },
   { value: 'guide', label: 'TV Guide', Icon: CalendarRange },
 ];
 

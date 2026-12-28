@@ -14,6 +14,7 @@ import {
   type CategoryGroups,
   type TmdbCard,
   type TmdbDetails,
+  type WatchLaterItem,
 } from '../lib/tauri';
 import { CategoryBar } from './CategoryBar';
 import { SearchTypeTabs, SEARCH_TYPES, type SearchType } from './SearchTypeTabs';
@@ -24,6 +25,7 @@ import { ChannelLoadError } from './ChannelLoadError';
 import { sectionLoadStatus } from '../lib/channelLoad';
 import { lookAheadChannels } from '../lib/gridLookahead';
 import { HomeView } from './HomeView';
+import { WatchLaterView, type WatchLaterHandle } from './WatchLaterView';
 import { ChannelCard } from './ChannelCard';
 import { PosterCard } from './PosterCard';
 import { MoviesHero } from './MoviesHero';
@@ -45,7 +47,7 @@ import { dockQueue, queueFrom } from '../lib/seriesQueue';
 import { cleanEpisodeTitle } from '../lib/episodeTitle';
 import { finaleOf, nextUp } from '../lib/watchProgress';
 import { useProgressStore } from '../stores/progress-store';
-import { reloadWatchLater } from '../stores/watch-later-store';
+import { reloadWatchLater, useWatchLaterStore } from '../stores/watch-later-store';
 import { logger } from '../lib/logger';
 import { reloadAfterPlaylistRefresh } from '../lib/afterPlaylistRefresh';
 import { useResponsiveGrid, getGridClasses } from '../hooks/useResponsiveGrid';
@@ -53,6 +55,7 @@ import { guideAnswered, nowNextFor, useNowNext } from '../hooks/useNowNext';
 import { useNow } from '../hooks/useNow';
 import { startEpgEvents } from '../lib/epgEvents';
 import { startWatchLaterEvents } from '../lib/watchLaterEvents';
+import { readyTitles, savedRows, savedVersionIds, type ReadyTitle } from '../lib/watchLater';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { useGridKeyboardNav } from '../hooks/useGridKeyboardNav';
 import { useChannelPlayback } from '../hooks/useChannelPlayback';
@@ -81,8 +84,8 @@ const SECTION_TITLES: Record<Section, string> = {
 
 /** A Home genre row with fewer titles than this after parental filtering is dropped. */
 const HOME_MIN_TITLES = 3;
-/** Home's favourite rows show this many at most: they are not virtualised. */
-const HOME_FAVOURITES_MAX = 24;
+/** Home's favourite and Watch later rows show this many at most: they are not virtualised. */
+const HOME_ROW_MAX = 24;
 /** Titles the Home banner rotates through, the day's pick included. */
 const HOME_HERO_MAX = 10;
 /** The date beside Home's greeting in the top bar: "Sunday, 15 November". */
@@ -130,6 +133,11 @@ function guideSubtitle(now: number): string {
 const NO_FEATURED: FeaturedTitle[] = [];
 /** The same for Home's rows. */
 const NO_CHANNELS: Channel[] = [];
+/** The same for the Watch later page. */
+const NO_READY: ReadyTitle[] = [];
+const NO_WAITING: WatchLaterItem[] = [];
+/** Titles outside the library have no page yet. */
+const openMissing = () => {};
 
 /**
  * How long a search waits after a key. Normally just over a frame: the letter
@@ -281,6 +289,11 @@ export default function MainScreen() {
   const [pendingChannel, setPendingChannel] = useState<Channel | null>(null);
   // True when the PIN was asked for opening the detail view, not for playing.
   const [pendingOpen, setPendingOpen] = useState(false);
+  // The Watch later page: how to focus it again, where it was scrolled to
+  // and which of its titles was opened, while a title covers it.
+  const laterRef = useRef<WatchLaterHandle>(null);
+  const laterScrollTop = useRef(0);
+  const laterOpenedId = useRef<number | null>(null);
   const parentRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<globalThis.HTMLInputElement>(null);
   const [showStalePrompt, setShowStalePrompt] = useState(false);
@@ -296,7 +309,7 @@ export default function MainScreen() {
     ? searchType === 'live'
       ? 'live'
       : 'poster'
-    : contentTypeFilter === 'vod' || contentTypeFilter === 'series'
+    : contentTypeFilter === 'vod' || contentTypeFilter === 'series' || contentTypeFilter === 'later'
       ? 'poster'
       : 'live';
   const { columns, estimatedRowHeight, windowRows } = useResponsiveGrid(kind);
@@ -495,6 +508,65 @@ export default function MainScreen() {
     }
     return hero;
   }, [homeOn, homePickView, homeFeatured, vodChannels, seriesChannels, homeSafe]);
+  // Watch later: what the library has of the saved titles. The library is
+  // gone through once per change of either, and only for the rows they name.
+  const laterItems = useWatchLaterStore((s) => s.items);
+  const laterByChannel = useWatchLaterStore((s) => s.byChannel);
+  const laterRead = useWatchLaterStore((s) => s.loaded);
+  const toggleWatchLater = useWatchLaterStore((s) => s.toggleChannel);
+  const removeFromLater = useWatchLaterStore((s) => s.remove);
+  const allChannels = usePlayerStore((s) => s.channels);
+  const laterRows = useMemo(
+    () => savedRows(laterByChannel, allChannels),
+    [laterByChannel, allChannels]
+  );
+  const savedForLaterIds = useMemo(
+    () => savedVersionIds(laterItems, laterRows),
+    [laterItems, laterRows]
+  );
+  const homeLater = useMemo(
+    () =>
+      homeOn
+        ? readyTitles(laterItems, laterRows, (c) => !homeSafe(c))
+            .filter((t) => !t.blocked)
+            .slice(0, HOME_ROW_MAX)
+            .map((t) => t.channel)
+        : NO_CHANNELS,
+    [homeOn, laterItems, laterRows, homeSafe]
+  );
+  // The page: a title whose every version is blocked is left out in hide
+  // mode, and drawn like in Movies otherwise. A waiting title has no card
+  // that could be locked, only a name to judge it by: a blocked one is left out.
+  const laterOn = contentTypeFilter === 'later';
+  const laterReady = useMemo(() => {
+    if (!laterOn) return NO_READY;
+    const ready = readyTitles(laterItems, laterRows, (c) => shouldBlockChannel(c, homeParental));
+    return parentalVisibility === 'hide' ? ready.filter((t) => !t.blocked) : ready;
+  }, [laterOn, laterItems, laterRows, homeParental, parentalVisibility]);
+  const laterWaiting = useMemo(
+    () =>
+      laterOn
+        ? laterItems.filter(
+            (i) =>
+              i.channel_ids.length === 0 &&
+              !shouldBlockChannel({ id: 0, name: i.title }, homeParental)
+          )
+        : NO_WAITING,
+    [laterOn, laterItems, homeParental]
+  );
+  // Rows the backend knows and `channels` does not have yet are on their way:
+  // with nothing else to show the page is loading, not empty.
+  const laterStatus =
+    loadStatus !== 'loaded'
+      ? loadStatus
+      : !laterRead ||
+          (laterReady.length + laterWaiting.length === 0 &&
+            laterItems.some(
+              (i) => i.channel_ids.length > 0 && !i.channel_ids.some((id) => laterRows.has(id))
+            ))
+        ? 'loading'
+        : 'loaded';
+
   const homeRails = useMemo((): HomeRailSpec[] => {
     if (!homeOn) return [];
     const live: Channel[] = [];
@@ -502,7 +574,7 @@ export default function MainScreen() {
     for (const c of favoriteChannels) {
       if (!homeSafe(c)) continue;
       const list = c.content_type === 'live' ? live : titles;
-      if (list.length < HOME_FAVOURITES_MAX) list.push(c);
+      if (list.length < HOME_ROW_MAX) list.push(c);
     }
     return [
       {
@@ -512,6 +584,7 @@ export default function MainScreen() {
         kind: 'live',
         items: live,
       },
+      { key: 'later', title: SECTION_TITLES.later, kind: 'poster', items: homeLater },
       { key: 'favourites', title: 'Your favourites', kind: 'poster', items: titles },
       // The day's genre rows, grouped under one heading
       ...homeVisibleRows.map((row): HomeRailSpec => ({
@@ -522,8 +595,8 @@ export default function MainScreen() {
         group: { title: "Today's genres", subtitle: 'A new set every day' },
       })),
     ];
-  }, [homeOn, favoriteChannels, homeSafe, homeVisibleRows]);
-  // The genre rows come with their cards; the favourites ask for theirs.
+  }, [homeOn, favoriteChannels, homeLater, homeSafe, homeVisibleRows]);
+  // The genre rows come with their cards; the others ask for theirs.
   const homeRowCards = useMemo(() => {
     const cards = new Map<number, TmdbCard>();
     for (const row of homeVisibleRows)
@@ -535,7 +608,10 @@ export default function MainScreen() {
     [homeRails]
   );
   const homeCardIds = useMemo(
-    () => (homeRails.find((r) => r.key === 'favourites')?.items ?? NO_CHANNELS).map((c) => c.id),
+    () =>
+      homeRails
+        .filter((r) => r.key === 'later' || r.key === 'favourites')
+        .flatMap((r) => r.items.map((c) => c.id)),
     [homeRails]
   );
   // The banner's titles for the section: TMDB's trending today, then popular
@@ -728,13 +804,17 @@ export default function MainScreen() {
   // both sections so the banner is warm before its section opens. Live rows
   // never do.
   const visibleCardIds = useMemo(() => {
-    const ids: number[] = [...heroWarmupIds, ...homeCardIds];
+    const ids: number[] = [
+      ...heroWarmupIds,
+      ...homeCardIds,
+      ...laterReady.map((t) => t.channel.id),
+    ];
     for (const c of visibleChannels) {
       // Live rows (search results, Favorites) still hold movies and series.
       if (kind === 'poster' || c.content_type !== 'live') ids.push(c.id);
     }
     return ids;
-  }, [kind, heroWarmupIds, homeCardIds, visibleChannels]);
+  }, [kind, heroWarmupIds, homeCardIds, laterReady, visibleChannels]);
   useTmdbCards(visibleCardIds);
 
   const openDetail = useCallback((channel: Channel) => {
@@ -1038,7 +1118,11 @@ export default function MainScreen() {
   const detailWasOpenRef = useRef(false);
   useEffect(() => {
     const open = view === 'detail';
-    if (detailWasOpenRef.current && !open) focusGrid(lastInputRef.current === 'keyboard');
+    if (detailWasOpenRef.current && !open) {
+      const showRing = lastInputRef.current === 'keyboard';
+      if (laterRef.current) laterRef.current.focus(showRing, laterOpenedId.current);
+      else focusGrid(showRing);
+    }
     detailWasOpenRef.current = open;
   }, [view, focusGrid]);
 
@@ -1102,6 +1186,37 @@ export default function MainScreen() {
   useEffect(() => {
     if (contentTypeFilter !== 'home') homeScrollTop.current = 0;
   }, [contentTypeFilter]);
+
+  // Watch later is read again when it opens. Leaving the section is what
+  // makes its titles no longer "New": a title, Settings and a search only
+  // cover it. The scroll position is kept as Home's is.
+  const lastSection = useRef(contentTypeFilter);
+  useEffect(() => {
+    const from = lastSection.current;
+    lastSection.current = contentTypeFilter;
+    if (contentTypeFilter === 'later') void reloadWatchLater();
+    else if (from === 'later') void useWatchLaterStore.getState().markSeen();
+  }, [contentTypeFilter]);
+  useEffect(() => {
+    laterScrollTop.current = 0;
+  }, [contentTypeFilter, currentPlaylistId]);
+
+  // The same handlers for every card, so a poster renders only when its own
+  // title changes; the channel says which saved title a card shows.
+  const openLaterTitle = useCallback(
+    (channel: Channel) => {
+      laterOpenedId.current = useWatchLaterStore.getState().byChannel.get(channel.id)?.id ?? null;
+      handleOpenTitle(channel);
+    },
+    [handleOpenTitle]
+  );
+  const removeLaterTitle = useCallback(
+    (channel: Channel) => {
+      const item = useWatchLaterStore.getState().byChannel.get(channel.id);
+      if (item) void removeFromLater(item);
+    },
+    [removeFromLater]
+  );
 
   // The search box is part of browsing, Home included: a search there shows
   // its results in Home's place, and emptying it brings Home back.
@@ -1233,6 +1348,15 @@ export default function MainScreen() {
     title = greeting(date);
     subtitle = HOME_DATE.format(date);
   }
+  if (laterOn && !searching && laterStatus === 'loaded') {
+    const saved = laterReady.length + laterWaiting.length;
+    subtitle =
+      saved === 0
+        ? ''
+        : `${countLabel(saved, SECTION_COUNT_NOUNS.later)} · ${laterReady.length.toLocaleString()} ready to watch`;
+  } else if (laterOn && !searching) {
+    subtitle = '\u00A0';
+  }
   // A search spans every section, so it is titled as one, not after the
   // section it was started from; the tabs below split it by type.
   if (searching && contentTypeFilter !== 'home') {
@@ -1313,6 +1437,8 @@ export default function MainScreen() {
                 onPlay={handlePlayChannel}
                 tmdb={tmdbCards.get(channel.id) ?? homeRowCards.get(channel.id)}
                 onToggleFavorite={toggleChannelFavorite}
+                savedForLater={savedForLaterIds.has(channel.id)}
+                onToggleWatchLater={toggleWatchLater}
                 // Home leaves blocked titles out altogether
                 isBlocked={false}
                 parentalVisibility={parentalVisibility}
@@ -1337,6 +1463,42 @@ export default function MainScreen() {
             progress={homeProgress ?? tmdbStatus?.background_progress ?? null}
             scrollTopRef={homeScrollTop}
           />
+        ) : laterOn && !searching ? (
+          laterStatus === 'loaded' ? (
+            <WatchLaterView
+              ready={laterReady}
+              waiting={laterWaiting}
+              renderReady={({ item, channel, blocked }) => (
+                <PosterCard
+                  channel={channel}
+                  title={item.title}
+                  onOpen={openLaterTitle}
+                  onPlay={handlePlayChannel}
+                  tmdb={tmdbCards.get(channel.id)}
+                  isNew={item.state === 'new'}
+                  savedForLater
+                  onToggleWatchLater={removeLaterTitle}
+                  isBlocked={blocked}
+                  parentalVisibility={parentalVisibility}
+                />
+              )}
+              onOpenReady={openLaterTitle}
+              onOpenMissing={openMissing}
+              onRemove={removeFromLater}
+              onSearch={() => searchInputRef.current?.focus()}
+              findsMissing={tmdbStatus?.enabled ?? false}
+              handleRef={laterRef}
+              scrollTopRef={laterScrollTop}
+            />
+          ) : (
+            <div className="flex-1 overflow-y-auto px-10 pb-32 pt-6">
+              {laterStatus === 'loading' ? (
+                <ChannelGridPlaceholder kind={kind} columns={columns} rows={windowRows} />
+              ) : (
+                <ChannelLoadError onRetry={retryChannels} />
+              )}
+            </div>
+          )
         ) : contentTypeFilter === 'guide' ? (
           <GuideView
             channels={filteredChannels}
@@ -1539,6 +1701,8 @@ export default function MainScreen() {
                                     onPlay={handlePlayChannel}
                                     tmdb={tmdbCards.get(channel.id)}
                                     onToggleFavorite={toggleChannelFavorite}
+                                    savedForLater={savedForLaterIds.has(channel.id)}
+                                    onToggleWatchLater={toggleWatchLater}
                                     isBlocked={isChannelBlocked}
                                     parentalVisibility={parentalVisibility}
                                     votes={
@@ -1554,6 +1718,8 @@ export default function MainScreen() {
                                     isPlaying={currentChannel?.id === channel.id && isPlaying}
                                     onPlay={handleActivateChannel}
                                     onToggleFavorite={toggleChannelFavorite}
+                                    savedForLater={savedForLaterIds.has(channel.id)}
+                                    onToggleWatchLater={toggleWatchLater}
                                     {...cardEpg(nowNextFor(nowNext, channel), now)}
                                     guideAnswered={guideAnswered(guideFetched, channel)}
                                     tmdb={tmdbCards.get(channel.id)}

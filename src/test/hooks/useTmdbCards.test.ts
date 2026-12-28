@@ -69,6 +69,14 @@ describe('useTmdbCards', () => {
     expect(getTmdbCards).toHaveBeenCalledTimes(1);
   });
 
+  it('asks for more ids than one call takes in several calls', async () => {
+    vi.mocked(getTmdbCards).mockResolvedValue([]);
+    const ids = Array.from({ length: 250 }, (_, i) => i + 1);
+    renderHook(() => useTmdbCards(ids));
+    await waitFor(() => expect(getTmdbCards).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(getTmdbCards).mock.calls.flatMap(([asked]) => asked)).toEqual(ids);
+  });
+
   it('keeps cards already in the store when it mounts', async () => {
     usePlayerStore.setState({ tmdbCards: new Map([[7, card(7)]]) });
     vi.mocked(getTmdbCards).mockResolvedValue([]);

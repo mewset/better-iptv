@@ -41,6 +41,12 @@ function Grid({
       <button type="button" onClick={() => nav.focus(false)}>
         back by mouse
       </button>
+      <button type="button" onClick={() => nav.focus(false, 3)}>
+        back to the fourth
+      </button>
+      <button type="button" onClick={() => nav.focus(true, 99)}>
+        back past the end
+      </button>
       <div role="grid" aria-label="Cards" {...nav.gridProps}>
         {list.map((item, index) => (
           <div
@@ -378,6 +384,19 @@ describe('useGridKeyboardNav', () => {
       expect(grid()).not.toHaveFocus();
       expect(active()).toBeNull();
     });
+  });
+
+  it('gets the focus back on a given card, or on the last one when the list is shorter', () => {
+    render(<Grid list={items(10)} />);
+    fireEvent.click(screen.getByRole('button', { name: 'back to the fourth' }));
+    expect(grid()).toHaveFocus();
+    expect(active()).toBe('grid-cell-103');
+    expect(ringed()).toHaveLength(0);
+
+    act(() => grid().blur());
+    fireEvent.click(screen.getByRole('button', { name: 'back past the end' }));
+    expect(active()).toBe('grid-cell-109');
+    expect(ringed()).toHaveLength(1);
   });
 
   it('ignores the keys in an empty list', () => {

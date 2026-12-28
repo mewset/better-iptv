@@ -50,7 +50,7 @@ describe('Rail', () => {
     expect(onProfile).toHaveBeenCalled();
   });
 
-  it('lists the five sections in rail order inside a Sections landmark', () => {
+  it('lists the sections in rail order inside a Sections landmark', () => {
     render(<Rail {...base} />);
     const nav = screen.getByRole('navigation', { name: 'Sections' });
     const names = Array.from(nav.querySelectorAll('button')).map((b) =>
@@ -61,6 +61,7 @@ describe('Rail', () => {
       'Movies',
       'Series',
       'Favorites',
+      'Watch later',
       'TV Guide',
       'Settings',
       'Switch profile',

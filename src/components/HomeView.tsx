@@ -59,8 +59,8 @@ const HERO_ROTATE_MS = 6_000;
 
 /**
  * Home: a rotating banner of the day's pick, what is trending and what is
- * popular in the library, then rows: favourite channels on now, favourite
- * titles and the day's genres. The greeting lives in the top bar.
+ * popular in the library, then rows: favourite channels on now, saved titles
+ * (Watch later), favourite titles and the day's genres. The greeting lives in the top bar.
  * Everything arrives filtered for parental controls from MainScreen.
  */
 export function HomeView({

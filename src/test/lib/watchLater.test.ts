@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { isSavedVersion, pickVersion } from '../../lib/watchLater';
+import {
+  isSavedVersion,
+  pickVersion,
+  readyTitles,
+  savedRows,
+  savedVersionIds,
+} from '../../lib/watchLater';
 import type { WatchLaterItem } from '../../lib/tauri';
 import type { Channel } from '../../types';
 
@@ -76,5 +82,50 @@ describe('isSavedVersion', () => {
 
   it('never marks another title', () => {
     expect(isSavedVersion(saved(false, [5, 7]), other, channels)).toBe(false);
+  });
+});
+
+describe('the list against the library', () => {
+  const item = (id: number, channel_ids: number[], extra: Partial<WatchLaterItem> = {}) => ({
+    ...saved(false, channel_ids),
+    id,
+    ...extra,
+  });
+  const rowsOf = (items: WatchLaterItem[]) =>
+    savedRows(new Map(items.flatMap((i) => i.channel_ids.map((id) => [id, i]))), channels);
+  const allowed = () => false;
+
+  it('keeps only the rows the saved titles have', () => {
+    expect([...rowsOf([item(1, [7, 404])]).keys()]).toEqual([7]);
+    expect(rowsOf([]).size).toBe(0);
+  });
+
+  it('lights the versions of the kind that opens', () => {
+    const items = [item(1, [3, 5, 7, 9], { four_k: true })];
+    expect([...savedVersionIds(items, rowsOf(items))].sort()).toEqual([3, 9]);
+  });
+
+  it('lists new titles first, otherwise in the order they were saved', () => {
+    const items = [item(1, [1]), item(2, [7], { state: 'new' }), item(3, [3]), item(4, [])];
+    const ready = readyTitles(items, rowsOf(items), allowed);
+    expect(ready.map((t) => [t.item.id, t.channel.id])).toEqual([
+      [2, 7],
+      [1, 1],
+      [3, 3],
+    ]);
+  });
+
+  it('leaves out a title whose rows are not loaded yet', () => {
+    const items = [item(1, [404])];
+    expect(readyTitles(items, rowsOf(items), allowed)).toEqual([]);
+  });
+
+  it('opens a version that is allowed, and is blocked only when every one is', () => {
+    const items = [item(1, [3, 5])];
+    const rows = rowsOf(items);
+    expect(readyTitles(items, rows, (c) => c === hdToo)).toMatchObject([
+      { channel: uhd, blocked: false },
+    ]);
+    expect(readyTitles(items, rows, () => true)).toMatchObject([{ channel: hdToo, blocked: true }]);
   });
 });

@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react';
 import { useChannelLogo } from '../hooks/useChannelLogo';
-import { Play, Star, Lock, Check } from 'lucide-react';
+import { Play, Star, Lock, Check, Bookmark } from 'lucide-react';
 import type { Channel } from '../types';
 import { isFourK } from '../lib/fourK';
 import { ColorBars } from './ColorBars';
@@ -21,14 +21,30 @@ interface PosterCardProps {
   isBlocked?: boolean;
   /** Visibility mode for blocked channels */
   parentalVisibility?: 'hide' | 'lock' | 'blur';
-  /** Callback when the favourite star is toggled */
+  /** Callback when the favourite star is toggled; without it the card has no star */
   onToggleFavorite?: (channelId: number) => void;
   /** TMDB's vote count, shown after the rating (the grid passes it while sorted by rating). */
   votes?: number;
+  /** Whether the bookmark is lit: this version is on the Watch later list. */
+  savedForLater?: boolean;
+  /** Callback when the bookmark is toggled; without it the card has none */
+  onToggleWatchLater?: (channel: Channel) => void;
+  /** The title, written under the poster instead of in the hover overlay. */
+  title?: string;
+  /** Marks a title that arrived in the library since the list was last left. */
+  isNew?: boolean;
+  /** A small bookmark on the poster, where a saved title must show without hover. */
+  savedMark?: boolean;
 }
 
 /** 2/3, the target poster ratio. */
 const TARGET_RATIO = 2 / 3;
+
+/** The star and the bookmark in the overlay. */
+const OVERLAY_BUTTON =
+  'flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[#F2F2F0]/10 focus-visible:ring-2 focus-visible:ring-accent';
+const overlayIcon = (on: boolean) =>
+  `h-4 w-4 ${on ? 'fill-current text-accent' : 'text-[#A9ADB6]'}`;
 
 /**
  * Poster-shaped card for movies and series: an uncropped 2:3 frame with a
@@ -45,6 +61,11 @@ export const PosterCard = memo(function PosterCard({
   parentalVisibility = 'hide',
   onToggleFavorite,
   votes,
+  savedForLater = false,
+  onToggleWatchLater,
+  title,
+  isNew = false,
+  savedMark = false,
 }: PosterCardProps) {
   const [tmdbArtFailed, setTmdbArtFailed] = useState(false);
   // A re-match brings a new poster URL; give it a chance even if the old one failed.
@@ -54,6 +75,7 @@ export const PosterCard = memo(function PosterCard({
   const { src: logoSrc, onError: onLogoError } = useChannelLogo(channel);
   const [fit, setFit] = useState<'cover' | 'contain'>('cover');
   const isSeries = channel.content_type === 'series';
+  const name = title ?? channel.name;
   // The provider's own 4K mark, in the name or the category (`isFourK`)
   const fourK = isFourK(channel);
   // How far through: a film's own progress, a series' episode left part-way
@@ -97,7 +119,7 @@ export const PosterCard = memo(function PosterCard({
         {showArt ? (
           <img
             src={artSrc!}
-            alt={channel.name}
+            alt={name}
             loading="lazy"
             decoding="async"
             // Images are draggable by default, and a click that starts with a
@@ -113,18 +135,32 @@ export const PosterCard = memo(function PosterCard({
         ) : (
           !lockMode && (
             <>
-              <ColorBars label={channel.name} className={blurMode ? 'blur-xl' : ''} />
+              <ColorBars label={name} className={blurMode ? 'blur-xl' : ''} />
               <div className="absolute inset-x-0 bottom-[16%] px-3 text-center">
                 <span className="line-clamp-2 font-display text-sm font-semibold text-[#F2F2F0] [text-shadow:0_2px_12px_rgba(0,0,0,.6)]">
-                  {channel.name}
+                  {name}
                 </span>
               </div>
             </>
           )
         )}
 
-        {!blocked && (isSeries || fourK) && (
+        {!blocked && savedMark && (
+          <span
+            title="In Watch later"
+            className="absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-[#0F1013]/85 text-accent"
+          >
+            <Bookmark className="h-3.5 w-3.5 fill-current" aria-label="In Watch later" />
+          </span>
+        )}
+
+        {!blocked && (isNew || isSeries || fourK) && (
           <div className="absolute bottom-2 left-2 flex gap-1">
+            {isNew && (
+              <span className="rounded-full bg-accent px-2 py-0.5 text-[11px] font-bold text-on-accent">
+                New
+              </span>
+            )}
             {fourK && (
               <span className="rounded-full bg-accent px-2 py-0.5 text-[11px] font-bold text-on-accent">
                 4K
@@ -176,39 +212,59 @@ export const PosterCard = memo(function PosterCard({
             // From the page colour the light theme laid a pale haze over the
             // artwork and put dark text on it (measured 3.0:1 on a dark
             // poster, against 16:1 in the dark theme).
-            className="absolute inset-x-0 bottom-0 flex flex-col justify-end gap-2 bg-gradient-to-t from-[#0F1013]/95 via-[#0F1013]/40 to-transparent p-2.5 opacity-0 focus-within:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
+            //
+            // Without the title in it the scrim would be no taller than the
+            // buttons, hence the padding.
+            className={`absolute inset-x-0 bottom-0 flex flex-col justify-end gap-2 bg-gradient-to-t from-[#0F1013]/95 via-[#0F1013]/40 to-transparent p-2.5 opacity-0 focus-within:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 ${
+              title === undefined ? '' : 'pt-10'
+            }`}
           >
-            <span className="truncate font-display text-lg font-bold text-[#F2F2F0]">
-              {channel.name}
-            </span>
-            <div className="flex items-center gap-2">
+            {title === undefined && (
+              <span className="truncate font-display text-lg font-bold text-[#F2F2F0]">{name}</span>
+            )}
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                aria-label={`Play ${channel.name}`}
+                aria-label={`Play ${name}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   // A series plays its next episode (MainScreen's playSeries)
                   (onPlay ?? onOpen)(channel);
                 }}
-                className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-accent px-2 text-sm font-semibold text-on-accent focus-visible:ring-2 focus-visible:ring-accent"
+                // Narrow enough to sit beside both the star and the bookmark
+                className="flex h-9 min-w-0 flex-1 items-center justify-center gap-1 rounded-[10px] bg-accent px-1.5 text-sm font-semibold text-on-accent focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Play</span>
               </button>
-              <button
-                type="button"
-                aria-label={channel.is_favorite ? 'Remove from favorites' : 'Add to favorites'}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleFavorite?.(channel.id);
-                }}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[#F2F2F0]/10 focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <Star
-                  className={`h-4 w-4 ${channel.is_favorite ? 'fill-current text-accent' : 'text-[#A9ADB6]'}`}
-                  aria-hidden="true"
-                />
-              </button>
+              {onToggleFavorite && (
+                <button
+                  type="button"
+                  aria-label={channel.is_favorite ? 'Remove from favorites' : 'Add to favorites'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFavorite(channel.id);
+                  }}
+                  className={OVERLAY_BUTTON}
+                >
+                  <Star className={overlayIcon(channel.is_favorite)} aria-hidden="true" />
+                </button>
+              )}
+              {onToggleWatchLater && (
+                <button
+                  type="button"
+                  aria-label={
+                    savedForLater ? `Remove ${name} from Watch later` : `Add ${name} to Watch later`
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleWatchLater(channel);
+                  }}
+                  className={OVERLAY_BUTTON}
+                >
+                  <Bookmark className={overlayIcon(savedForLater)} aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -220,7 +276,7 @@ export const PosterCard = memo(function PosterCard({
           // renders, not incidental glass styling, so the blur stays.
           <button
             type="button"
-            aria-label={`Unlock ${channel.name} with PIN`}
+            aria-label={`Unlock ${name} with PIN`}
             onClick={(e) => {
               e.stopPropagation();
               onOpen(channel);
@@ -235,8 +291,14 @@ export const PosterCard = memo(function PosterCard({
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="truncate text-text-faint">
+      <div className="flex flex-col gap-0.5">
+        {/* A blocked title stays unnamed, as where the name is in the overlay */}
+        {title !== undefined && !blocked && (
+          <span title={title} className="line-clamp-2 text-sm font-medium text-text">
+            {title}
+          </span>
+        )}
+        <span className="truncate text-xs text-text-faint">
           {metaLine(tmdb, channel.group_name ?? '')}
           {votes !== undefined && tmdb?.rating != null && ` · ${votesText(votes)}`}
         </span>

@@ -43,10 +43,15 @@ export interface GridKeyboardNav<T extends GridItem> {
   /**
    * Gives the grid the focus back, e.g. when a view that covered it closes.
    * `showRing` says whether the keyboard is driving: without it the focus
-   * arrives the way a mouse press brings it, with no ring.
+   * arrives the way a mouse press brings it, with no ring. `index` says which
+   * card is active then (the last one, if the list is shorter); without it
+   * the one that was stays active.
    */
-  focus: (showRing: boolean) => void;
+  focus: (showRing: boolean, index?: number) => void;
 }
+
+/** DOM id of the cell of a card. */
+export const gridCellId = (item: GridItem) => `grid-cell-${item.id}`;
 
 /** The attribute a cell carries its index in (`data-grid-index`), so a click can say which card it hit. */
 const GRID_INDEX_ATTRIBUTE = 'data-grid-index';
@@ -211,19 +216,22 @@ export function useGridKeyboardNav<T extends GridItem>({
     return () => window.removeEventListener('keydown', onWindowKeyDown);
   }, []);
 
-  const cellId = useCallback((item: T) => `grid-cell-${item.id}`, []);
-
-  const focus = useCallback((showRing: boolean) => {
-    const grid = gridRef.current;
-    if (!grid) return;
-    // The focus handler shows the ring unless a pointer brought the focus
-    pointerDown.current = !showRing;
-    grid.focus({ preventScroll: true });
-    pointerDown.current = false;
-    // A grid that was unmounted meanwhile never got a blur: the ring it had
-    // when the keyboard opened the view would still be on
-    if (!showRing) setKeyboard(false);
-  }, []);
+  const focus = useCallback(
+    (showRing: boolean, index?: number) => {
+      const grid = gridRef.current;
+      if (!grid) return;
+      // The focus handler shows the ring unless a pointer brought the focus
+      pointerDown.current = !showRing;
+      grid.focus({ preventScroll: true });
+      pointerDown.current = false;
+      // After the focus handler, which starts at the first card in view
+      if (index !== undefined) activate(Math.min(index, items.length - 1));
+      // A grid that was unmounted meanwhile never got a blur: the ring it had
+      // when the keyboard opened the view would still be on
+      if (!showRing) setKeyboard(false);
+    },
+    [activate, items.length]
+  );
 
   return {
     activeIndex,
@@ -231,14 +239,14 @@ export function useGridKeyboardNav<T extends GridItem>({
     gridProps: {
       ref: gridRef,
       tabIndex: 0,
-      'aria-activedescendant': activeIndex === null ? undefined : cellId(items[activeIndex]),
+      'aria-activedescendant': activeIndex === null ? undefined : gridCellId(items[activeIndex]),
       onKeyDown,
       onFocus,
       onBlur,
       onMouseDown,
       onMouseUp,
     },
-    cellId,
+    cellId: gridCellId,
     focus,
   };
 }

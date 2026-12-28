@@ -35,3 +35,64 @@ export function isSavedVersion(
   const opens = pickVersion(item, channels);
   return opens !== null && isFourK(opens) === isFourK(channel);
 }
+
+/**
+ * The library's rows of the saved titles, by channel id. The library, which
+ * can be a hundred thousand rows, is read once here and not once per title.
+ */
+export function savedRows(
+  byChannel: ReadonlyMap<number, WatchLaterItem>,
+  channels: Channel[]
+): Map<number, Channel> {
+  const rows = new Map<number, Channel>();
+  if (byChannel.size === 0) return rows;
+  for (const channel of channels) if (byChannel.has(channel.id)) rows.set(channel.id, channel);
+  return rows;
+}
+
+const versionsOf = (item: WatchLaterItem, rows: ReadonlyMap<number, Channel>): Channel[] =>
+  item.channel_ids.flatMap((id) => rows.get(id) ?? []);
+
+/** The channels whose bookmark is lit (`isSavedVersion`). */
+export function savedVersionIds(
+  items: WatchLaterItem[],
+  rows: ReadonlyMap<number, Channel>
+): Set<number> {
+  const ids = new Set<number>();
+  for (const item of items) {
+    const versions = versionsOf(item, rows);
+    for (const c of versions) if (isSavedVersion(item, c, versions)) ids.add(c.id);
+  }
+  return ids;
+}
+
+/** A saved title the library has. */
+export interface ReadyTitle {
+  item: WatchLaterItem;
+  /** The version that opens. */
+  channel: Channel;
+  /** Every version is blocked by the parental controls. */
+  blocked: boolean;
+}
+
+/**
+ * The saved titles that can be watched, the new ones first. An allowed
+ * version goes before a blocked one. A title whose rows are not among `rows`
+ * (the library is still loading) is not in it.
+ */
+export function readyTitles(
+  items: WatchLaterItem[],
+  rows: ReadonlyMap<number, Channel>,
+  isBlocked: (channel: Channel) => boolean
+): ReadyTitle[] {
+  const ready: ReadyTitle[] = [];
+  for (const item of items) {
+    const versions = versionsOf(item, rows);
+    const allowed = versions.filter((c) => !isBlocked(c));
+    const blocked = allowed.length === 0;
+    const channel = pickVersion(item, blocked ? versions : allowed);
+    if (channel) ready.push({ item, channel, blocked });
+  }
+  const isNew = (t: ReadyTitle) => t.item.state === 'new';
+  return [...ready.filter(isNew), ...ready.filter((t) => !isNew(t))];
+}

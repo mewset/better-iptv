@@ -30,6 +30,10 @@ interface ChannelCardProps {
    * card without `epg` is "not known yet", not "No guide data".
    */
   guideAnswered?: boolean;
+  /** Whether the bookmark is lit: this version is on the Watch later list. */
+  savedForLater?: boolean;
+  /** Callback when the bookmark is toggled. Movies and series only; a channel has none. */
+  onToggleWatchLater?: (channel: Channel) => void;
 }
 
 /**
@@ -53,6 +57,8 @@ export const ChannelCard = memo(function ChannelCard({
   onToggleFavorite,
   tmdb,
   guideAnswered = false,
+  savedForLater = false,
+  onToggleWatchLater,
 }: ChannelCardProps) {
   const { src: logoSrc, onError: onLogoError } = useChannelLogo(channel);
   const [tmdbArtFailed, setTmdbArtFailed] = useState(false);
@@ -150,6 +156,36 @@ export const ChannelCard = memo(function ChannelCard({
                 }`}
               />
             </button>
+
+            {kindLabel && onToggleWatchLater && (
+              <button
+                type="button"
+                aria-label={
+                  savedForLater
+                    ? `Remove ${channel.name} from Watch later`
+                    : `Add ${channel.name} to Watch later`
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleWatchLater(channel);
+                }}
+                // Left of the star
+                className={`absolute right-11 top-2 flex h-[30px] w-[30px] items-center justify-center rounded-full bg-black/35 focus-visible:ring-2 focus-visible:ring-accent ${
+                  savedForLater
+                    ? 'opacity-100'
+                    : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`icon h-4 w-4 ${
+                    savedForLater
+                      ? 'icon-bookmark-filled text-accent-text'
+                      : 'icon-bookmark text-[#F2F2F0]/55'
+                  }`}
+                />
+              </button>
+            )}
 
             {/* Shown and hidden at once, without a fade. With WebKitGTK's DMA-BUF
                 renderer (WEBKIT_DISABLE_DMABUF_RENDERER=0) WebKit now and then
