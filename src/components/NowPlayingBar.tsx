@@ -126,6 +126,7 @@ export const NowPlayingBar = memo(function NowPlayingBar({
 
   return (
     <aside
+      id="now-playing"
       aria-label="Now playing"
       className="absolute bottom-6 left-1/2 flex h-[92px] w-[min(880px,calc(100%-80px))] -translate-x-1/2 items-center gap-4 rounded-[18px] border border-border-strong bg-surface py-0 pl-3 pr-11 shadow-[0_20px_50px_rgba(0,0,0,.5)]"
     >

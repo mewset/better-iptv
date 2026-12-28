@@ -12,7 +12,7 @@ import {
 } from '../lib/tauri';
 import { isFourK } from '../lib/fourK';
 import { logger } from '../lib/logger';
-import { isSavedVersion } from '../lib/watchLater';
+import { currentRow, isSavedVersion } from '../lib/watchLater';
 import type { Channel } from '../types';
 import { usePlayerStore, type ToastAction } from './player-store';
 
@@ -23,6 +23,12 @@ interface WatchLaterState {
   items: WatchLaterItem[];
   /** The saved title a channel is a version of. */
   byChannel: Map<number, WatchLaterItem>;
+  /**
+   * The library the ids in `byChannel` are from, as `playlistRefreshes` counts
+   * them: a refresh can give a title's id to another title. Null before the
+   * first answer.
+   */
+  readAgainst: number | null;
   /** Whether `items` is the profile's list, not the empty one before its first answer. */
   loaded: boolean;
   /** Whether reading the profile's list failed while there is none to show. */
@@ -38,6 +44,8 @@ interface WatchLaterState {
    * here it never rejects; the toast says when it failed.
    */
   toggleChannel: (channel: Channel) => Promise<void>;
+  /** The bookmark on the card of a saved title: removes it, whichever version the card opens. */
+  removeChannel: (channel: Channel) => Promise<void>;
   /** Saves a TMDB title the library does not have. */
   saveTitle: (title: SaveTitle) => Promise<void>;
   remove: (item: WatchLaterItem) => Promise<void>;
@@ -54,6 +62,7 @@ interface WatchLaterState {
 const NOTHING_LOADED = {
   items: [] as WatchLaterItem[],
   byChannel: new Map<number, WatchLaterItem>(),
+  readAgainst: null,
   loaded: false,
   failed: false,
 };
@@ -72,6 +81,14 @@ function withItems(items: WatchLaterItem[]) {
 
 /** The profile on screen; the list may still be on its way to it after a switch. */
 const currentPlaylistId = () => usePlayerStore.getState().currentPlaylist?.id ?? null;
+
+/** The library on screen, as `readAgainst` names it. */
+const currentLibrary = () => usePlayerStore.getState().playlistRefreshes;
+
+async function readItems(playlistId: number): Promise<WatchLaterItem[]> {
+  const answer = await getWatchLater(playlistId);
+  return Array.isArray(answer) ? answer : [];
+}
 
 /** Loads the list of the profile on screen, whichever that is by now. */
 export const reloadWatchLater = () => useWatchLaterStore.getState().load(currentPlaylistId());
@@ -122,6 +139,37 @@ function savedTitle(item: SavedTitle): SavedTitle {
     state: item.state,
     added_at: item.added_at,
   };
+}
+
+/**
+ * The row a bookmark stands for and the saved title it is a version of. What
+ * the store holds answers that only for the library it was read against. While
+ * it lags behind, or could not be read, the list is asked for here: what is on
+ * screen waits for the next load. Null when there is nothing to act on.
+ */
+async function savedNow(
+  channel: Channel
+): Promise<{ row: Channel; saved: WatchLaterItem | undefined } | null> {
+  const playlistId = currentPlaylistId();
+  const library = currentLibrary();
+  const held = useWatchLaterStore.getState();
+  if (held.playlistId === playlistId && held.readAgainst === library) {
+    return { row: channel, saved: held.byChannel.get(channel.id) };
+  }
+  if (playlistId === null) return null;
+  let items: WatchLaterItem[];
+  try {
+    items = await readItems(playlistId);
+  } catch (err) {
+    failed(playlistId, err);
+    return null;
+  }
+  if (playlistId !== currentPlaylistId()) return null;
+  const row = currentRow(channel, usePlayerStore.getState().channels);
+  if (!row) return null;
+  // Refreshed again meanwhile: this answer is as old as the one held
+  if (library !== currentLibrary()) return savedNow(row);
+  return { row, saved: withItems(items).byChannel.get(row.id) };
 }
 
 const UNDO = 'Undo';
@@ -175,6 +223,7 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
 
   load: async (playlistId) => {
     const request = ++latestRequest;
+    const readAgainst = currentLibrary();
     // Another profile's titles never show under this one
     if (get().playlistId !== playlistId) {
       set({ playlistId, ...NOTHING_LOADED });
@@ -184,8 +233,7 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
     if (playlistId === null) return;
     let items: WatchLaterItem[];
     try {
-      const answer = await getWatchLater(playlistId);
-      items = Array.isArray(answer) ? answer : [];
+      items = await readItems(playlistId);
     } catch (err) {
       logger.warn('Could not load Watch later:', err);
       // A list already read is still the best answer there is
@@ -194,6 +242,7 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
     }
     if (request !== latestRequest) return;
     const before = get();
+    if (before.readAgainst !== readAgainst) set({ readAgainst });
     // Unchanged (nearly every reload): keep the same objects, so no card
     // re-renders for nothing. Both came from the same serializer.
     if (before.loaded && JSON.stringify(before.items) === JSON.stringify(items)) return;
@@ -204,18 +253,27 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
   toggleChannel: async (channel) => {
     if (channel.content_type === 'live') return;
     const playlistId = currentPlaylistId();
-    const saved = get().byChannel.get(channel.id);
-    if (saved && isSavedVersion(saved, channel, usePlayerStore.getState().channels)) {
+    const now = await savedNow(channel);
+    if (!now) return;
+    const { row, saved } = now;
+    if (saved && isSavedVersion(saved, row, usePlayerStore.getState().channels)) {
       await get().remove(saved);
       return;
     }
     try {
-      await saveChannelForLater(channel.id, isFourK(channel));
+      await saveChannelForLater(row.id, isFourK(row));
     } catch (err) {
       failed(playlistId, err);
       return;
     }
     await reloadWatchLater();
+  },
+
+  removeChannel: async (channel) => {
+    const now = await savedNow(channel);
+    if (now?.saved) await get().remove(now.saved);
+    // The card stood for another title: the list is what is out of date
+    else if (now) await reloadWatchLater();
   },
 
   saveTitle: async (saving) => {

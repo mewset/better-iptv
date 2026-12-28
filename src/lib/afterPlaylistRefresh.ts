@@ -28,6 +28,8 @@ export async function reloadAfterPlaylistRefresh(playlistId: number): Promise<vo
     usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 }));
   } catch (err) {
     logger.error('Failed to reload channels after refresh:', err);
+    // The old rows stay, and so does the list that was read for them
+    return;
   }
   // After the channels, which "Now in your library" points to
   if (store().currentPlaylist?.id !== playlistId) return;

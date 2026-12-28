@@ -63,7 +63,8 @@ let list: WatchLaterItem[];
 /** Answers that replace the defaults below, per command. */
 let overrides: Record<string, (args: Record<string, unknown>) => unknown>;
 
-const { load, toggleChannel, saveTitle, remove, markSeen } = useWatchLaterStore.getInitialState();
+const { load, toggleChannel, removeChannel, saveTitle, remove, markSeen } =
+  useWatchLaterStore.getInitialState();
 const state = () => useWatchLaterStore.getState();
 const toast = () => usePlayerStore.getState().toast;
 const calls = (cmd: string) =>
@@ -590,6 +591,128 @@ describe('toggleChannel', () => {
     overrides.save_channel_for_later = () => Promise.reject(new Error('locked'));
     await toggleChannel(hd);
     expect(toast()?.message).toBe(FAILED);
+  });
+});
+
+describe('a bookmark while the list lags behind the library', () => {
+  const saves = () => calls('save_channel_for_later');
+  const removals = () => calls('remove_from_watch_later');
+  // A refresh gave Moonfall's id to Arrival, and Moonfall a new one
+  const arrival = film(60, 'Arrival');
+  const moonfall = item(1, 'Moonfall', { channel_ids: [60] });
+  const moved = [arrival, film(61, 'Moonfall')];
+  beforeEach(async () => {
+    usePlayerStore.getState().setChannels([film(10, 'Arrival'), film(60, 'Moonfall')]);
+    list = [moonfall];
+    await load(1);
+    overrides.get_channels = () => moved;
+    list = [{ ...moonfall, channel_ids: [61] }];
+  });
+
+  it('decides from the list as it is for the new library', async () => {
+    const answers = holdLoads();
+    const refresh = reloadAfterPlaylistRefresh(1);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    const shown = state().items;
+    const click = toggleChannel(arrival);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    // Nothing is decided, nor changed on screen, before the answer
+    expect(saves()).toEqual([]);
+    expect(state().items).toBe(shown);
+    answers[1](list);
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    expect(saves()).toEqual([{ channelId: 60, fourK: false }]);
+    expect(removals()).toEqual([]);
+    list = [item(2, 'Arrival', { channel_ids: [60] }), ...list];
+    for (const answer of answers) answer(list);
+    await Promise.all([refresh, click]);
+    expect(state().byChannel.get(60)?.title).toBe('Arrival');
+    expect(state().byChannel.get(61)?.title).toBe('Moonfall');
+  });
+
+  it('reads the list again when the refresh could not', async () => {
+    overrides.get_watch_later = () => Promise.reject(new Error('locked'));
+    await reloadAfterPlaylistRefresh(1);
+    expect(state().byChannel.get(60)?.title).toBe('Moonfall');
+
+    await toggleChannel(arrival);
+    expect(toast()?.message).toBe(FAILED);
+    expect([...saves(), ...removals()]).toEqual([]);
+    expect(state().items.map((i) => i.title)).toEqual(['Moonfall']);
+    expect(state().failed).toBe(false);
+
+    delete overrides.get_watch_later;
+    await toggleChannel(arrival);
+    expect(saves()).toEqual([{ channelId: 60, fourK: false }]);
+    expect(removals()).toEqual([]);
+    expect(state().byChannel.get(61)?.title).toBe('Moonfall');
+  });
+
+  it('takes off the title itself, under its new id', async () => {
+    overrides.get_watch_later = () => Promise.reject(new Error('locked'));
+    await reloadAfterPlaylistRefresh(1);
+    delete overrides.get_watch_later;
+    // The row the click was on is the old one
+    await toggleChannel(film(60, 'Moonfall'));
+    expect(removals()).toEqual([{ id: 1 }]);
+    expect(saves()).toEqual([]);
+  });
+
+  it('goes for the bookmark of a saved title’s card too', async () => {
+    overrides.get_watch_later = () => Promise.reject(new Error('locked'));
+    await reloadAfterPlaylistRefresh(1);
+    await removeChannel(arrival);
+    expect(toast()?.message).toBe(FAILED);
+    delete overrides.get_watch_later;
+    await removeChannel(arrival);
+    expect(removals()).toEqual([]);
+    await removeChannel(moved[1]);
+    expect(removals()).toEqual([{ id: 1 }]);
+  });
+
+  it('decides again when the library changes during that read', async () => {
+    const answers = holdLoads();
+    void reloadAfterPlaylistRefresh(1);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    const click = toggleChannel(arrival);
+    overrides.get_channels = () => [film(70, 'Arrival'), film(60, 'Moonfall')];
+    void reloadAfterPlaylistRefresh(1);
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    answers[1](list);
+    await vi.waitFor(() => expect(answers).toHaveLength(4));
+    expect(saves()).toEqual([]);
+    delete overrides.get_watch_later;
+    answers[3]([moonfall]);
+    await click;
+    expect(saves()).toEqual([{ channelId: 70, fourK: false }]);
+    expect(removals()).toEqual([]);
+  });
+
+  it('does nothing when the profile was left during that read', async () => {
+    const answers = holdLoads();
+    void reloadAfterPlaylistRefresh(1);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    const click = toggleChannel(arrival);
+    delete overrides.get_watch_later;
+    await switchTo(2);
+    answers[1](list);
+    await click;
+    expect([...saves(), ...removals()]).toEqual([]);
+  });
+
+  it('asks nothing extra once the list is read for the library', async () => {
+    await reloadAfterPlaylistRefresh(1);
+    const before = calls('get_watch_later').length;
+    await removeChannel(moved[1]);
+    expect(removals()).toEqual([{ id: 1 }]);
+    // Only the read after the removal
+    expect(calls('get_watch_later')).toHaveLength(before + 1);
+  });
+
+  it('keeps the list with the old library when the new one cannot be read', async () => {
+    overrides.get_channels = () => Promise.reject(new Error('locked'));
+    await reloadAfterPlaylistRefresh(1);
+    expect(state().byChannel.get(60)?.title).toBe('Moonfall');
   });
 });
 
