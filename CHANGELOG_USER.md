@@ -21,6 +21,7 @@ A simple overview of new features and improvements.
 
 - Fixed a bug where your login could be visible when a stream failed to start
 - Fixed a bug where nothing would play on some older Linux versions, e.g. Ubuntu 22.04 and Debian 12
+- Fixed a bug where watch progress could end up on the wrong title after a playlist refresh
 
 ## Version 3.6.0 (December 25, 2026)
 
