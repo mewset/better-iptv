@@ -88,6 +88,21 @@ describe('MissingTitleView', () => {
     expect(screen.getByRole('img', { name: 'Shrek 5' })).toHaveAttribute('src', details.poster_url);
   });
 
+  it('leaves an answer that comes late to the title it was asked for', async () => {
+    const answers = new Map<number, (d: TmdbDetails) => void>();
+    vi.mocked(getTmdbTitle).mockImplementation(
+      (_type, id) => new Promise((resolve) => answers.set(id, resolve))
+    );
+    const { rerender } = render(<MissingTitleView {...props()} />);
+    rerender(<MissingTitleView {...props({ title: { ...film, tmdb_id: 501, title: 'Dune' } })} />);
+    await act(async () =>
+      answers.get(501)!({ ...details, tmdb_id: 501, title: 'Dune', overview: 'Sand.' })
+    );
+    await act(async () => answers.get(500)!(details));
+    expect(screen.getByText('Sand.')).toBeInTheDocument();
+    expect(screen.queryByText('The ogre is back.')).not.toBeInTheDocument();
+  });
+
   it('has nothing that plays, no favourite and no watched mark', async () => {
     await renderSettled(<MissingTitleView {...props()} />);
     expect(buttons()).toEqual(['Back', 'Saved', 'Trailer']);

@@ -60,6 +60,7 @@ import { useNow } from '../hooks/useNow';
 import { startEpgEvents } from '../lib/epgEvents';
 import { startWatchLaterEvents } from '../lib/watchLaterEvents';
 import {
+  currentRow,
   neighbourOf,
   readyTitles,
   rowsById,
@@ -68,7 +69,7 @@ import {
   type ReadyTitle,
 } from '../lib/watchLater';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
-import { useGridKeyboardNav } from '../hooks/useGridKeyboardNav';
+import { gridCellId, useGridKeyboardNav } from '../hooks/useGridKeyboardNav';
 import { useChannelPlayback } from '../hooks/useChannelPlayback';
 import { isAdultContent, shouldBlockChannel } from '../lib/parentalControls';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -159,6 +160,10 @@ const tmdbKey = (title: { content_type: string; tmdb_id: number | null }) =>
 /** A title outside the library whose page is open. */
 type MissingTitle = SaveTitle & { poster_url: string | null };
 const isMissing = (title: Channel | MissingTitle): title is MissingTitle => 'tmdb_id' in title;
+/** Where on screen a card's cell is; null when it is not there. */
+const topOf = (cellId: string): number | null =>
+  document.getElementById(cellId)?.getBoundingClientRect().top ?? null;
+
 /** The saved title a page stands for, as the list has it now. */
 const savedItemOf = (title: Channel | MissingTitle): WatchLaterItem | undefined => {
   const { items, byChannel } = useWatchLaterStore.getState();
@@ -415,6 +420,8 @@ export default function MainScreen() {
     section: Section;
     laterId: number | null;
     laterPart: number[];
+    /** Where on screen its card was; null when it was opened from something else. */
+    top: number | null;
   } | null>(null);
   const parentRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<globalThis.HTMLInputElement>(null);
@@ -632,6 +639,12 @@ export default function MainScreen() {
   const savedForLaterIds = useMemo(
     () => savedVersionIds(laterItems, laterRows),
     [laterItems, laterRows]
+  );
+  // The open page's own row, which its bookmark stands for: a refresh behind
+  // the page may have given the title's id to another one.
+  const detailRow = useMemo(
+    () => detailChannel && currentRow(detailChannel, allChannels),
+    [detailChannel, allChannels]
   );
   const homeLater = useMemo(
     () =>
@@ -939,11 +952,16 @@ export default function MainScreen() {
   /** Every way into a title's page comes through here, so Back knows which card to return to. */
   const openDetail = useCallback((title: Channel | MissingTitle) => {
     const laterId = savedItemOf(title)?.id ?? null;
+    let cell: string;
+    if (laterRef.current && laterId !== null) cell = gridCellId({ id: laterId });
+    else if (isMissing(title)) cell = gridCellId({ id: title.tmdb_id }, 'tmdb');
+    else cell = gridCellId(title);
     openedRef.current = {
       title,
       section: usePlayerStore.getState().contentTypeFilter,
       laterId,
       laterPart: laterParts.current.find((ids) => laterId !== null && ids.includes(laterId)) ?? [],
+      top: topOf(cell),
     };
     setDetailChannel(isMissing(title) ? null : title);
     setMissingTitle(isMissing(title) ? title : null);
@@ -1217,11 +1235,19 @@ export default function MainScreen() {
     [firstVisibleRow, showHero, columns]
   );
   const scrollToCard = useCallback(
-    (index: number) =>
-      rowVirtualizer.scrollToIndex(Math.floor(index / columns) + (showHero ? 1 : 0), {
-        align: 'auto',
-      }),
-    [rowVirtualizer, columns, showHero]
+    (index: number) => {
+      const row = Math.floor(index / columns) + (showHero ? 1 : 0);
+      // To the virtualiser the end of the last row is the end of the page,
+      // which in a search is past TMDB's titles, with the row out of view
+      if (searching && row === rowCount - 1) {
+        const cell = document.getElementById(gridCellId(filteredChannels[index]));
+        if (cell) cell.scrollIntoView({ block: 'nearest' });
+        else rowVirtualizer.scrollToIndex(row, { align: 'start' });
+        return;
+      }
+      rowVirtualizer.scrollToIndex(row, { align: 'auto' });
+    },
+    [rowVirtualizer, columns, showHero, searching, rowCount, filteredChannels]
   );
   const gridNav = useGridKeyboardNav({
     items: filteredChannels,
@@ -1274,40 +1300,76 @@ export default function MainScreen() {
   const tmdbResultsRef = useRef<HTMLDivElement>(null);
   const focusOpened = (showRing: boolean) => {
     const opened = openedRef.current;
-    if (!opened) return;
-    const { title, section, laterId, laterPart } = opened;
+    const title = opened?.title ?? null;
+    // The lists come back scrolled as they were. That stands for a card that
+    // is where it was, cut off or not; one that has moved is brought into view.
+    const reveal = (cell: string, scroll?: () => void) => {
+      if (opened) {
+        const top = topOf(cell);
+        if (opened.top === null || (top !== null && Math.abs(top - opened.top) <= 1)) return;
+      }
+      if (scroll) scroll();
+      else document.getElementById(cell)?.scrollIntoView({ block: 'nearest' });
+    };
+    // By what it is: its id may be another title's since a refresh
+    const row = title && !isMissing(title) ? currentRow(title, allChannels) : null;
+
     if (laterRef.current) {
+      if (!opened) return;
+      const { laterId, laterPart } = opened;
       const listed = new Set(laterParts.current.flat());
-      const now = savedItemOf(title)?.id ?? laterId;
+      const saved = isMissing(opened.title) ? savedItemOf(opened.title) : row && savedItemOf(row);
+      const now = saved?.id ?? laterId;
       const target =
         now === null || listed.has(now)
           ? now
           : neighbourOf(laterId ?? now, laterPart, (id) => listed.has(id));
       laterRef.current.focus(showRing, target);
+      if (target !== null) reveal(gridCellId({ id: target }));
       return;
     }
-    if (section !== contentTypeFilter) {
+    if (opened && opened.section !== contentTypeFilter) {
       // Closed by going elsewhere: that list starts at its top
       focusGrid(showRing);
       return;
     }
-    const isTitle = (hit: TitleHit) => isMissing(title) && tmdbKey(hit) === tmdbKey(title);
+
+    const toHit = (index: number) => {
+      focusHits(showRing, index);
+      reveal(gridCellId({ id: shownHits[index].tmdb_id }, 'tmdb'));
+    };
+    const toRow = (index: number) => {
+      focusGrid(showRing, index);
+      reveal(gridCellId(filteredChannels[index]), () => scrollToCard(index));
+    };
+    const missing = title && isMissing(title) ? title : null;
+    const isTitle = (hit: TitleHit) => missing !== null && tmdbKey(hit) === tmdbKey(missing);
     const hitIndex = shownHits.findIndex(isTitle);
     if (hitIndex !== -1) {
-      focusHits(showRing, hitIndex);
+      toHit(hitIndex);
       return;
     }
-    const rowIds = isMissing(title) ? (tmdbHits.find(isTitle)?.channel_ids ?? []) : [title.id];
-    if (filteredChannels.length > 0) {
-      const index = filteredChannels.findIndex((c) => rowIds.includes(c.id));
-      focusGrid(showRing, index === -1 ? undefined : index);
-    } else if (shownHits.length > 0) {
-      focusHits(showRing);
-    } else {
-      // TMDB is being asked again, and there is no card to return to
+    const rowIds = missing ? (tmdbHits.find(isTitle)?.channel_ids ?? []) : row ? [row.id] : [];
+    const rowIndex = filteredChannels.findIndex((c) => rowIds.includes(c.id));
+    if (rowIndex !== -1) {
+      toRow(rowIndex);
+    } else if (tmdbSearch.status === 'loading' && (missing || filteredChannels.length === 0)) {
+      // TMDB is being asked again: the card is there when it has answered
       tmdbResultsRef.current?.focus({ preventScroll: true });
+    } else if (shownHits.length > 0 && (!opened || missing || filteredChannels.length === 0)) {
+      toHit(0);
+    } else {
+      focusGrid(showRing);
     }
   };
+  // The results that were waited for take the focus over from their section
+  useEffect(() => {
+    const waiting = tmdbResultsRef.current;
+    if (tmdbSearch.status !== 'ok' || !waiting || document.activeElement !== waiting) return;
+    focusOpened(lastInputRef.current === 'keyboard');
+    // Only when the answer comes, with what is on screen then
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tmdbSearch.status]);
   const detailWasOpenRef = useRef(false);
   useEffect(() => {
     const open = view === 'detail';
@@ -1429,6 +1491,8 @@ export default function MainScreen() {
   // The button goes while TMDB is asked; the focus stays where it was
   const retryTmdb = tmdbSearch.retry;
   const askTmdbAgain = useCallback(() => {
+    // The titles that come are not where a page was opened
+    openedRef.current = null;
     tmdbResultsRef.current?.focus({ preventScroll: true });
     retryTmdb();
   }, [retryTmdb]);
@@ -1636,8 +1700,8 @@ export default function MainScreen() {
             onPlay={handlePlayChannel}
             onPlayEpisode={handlePlayEpisode}
             onToggleFavorite={toggleChannelFavorite}
-            savedForLater={savedForLaterIds.has(detailChannel.id)}
-            onToggleWatchLater={toggleWatchLater}
+            savedForLater={detailRow !== null && savedForLaterIds.has(detailRow.id)}
+            onToggleWatchLater={detailRow ? () => toggleWatchLater(detailRow) : undefined}
             isPlaying={isPlaying && currentChannel?.id === detailChannel.id}
             onFixMatch={handleFixMatch}
             onDetails={handleDetails}
