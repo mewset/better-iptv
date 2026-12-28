@@ -38,29 +38,26 @@ fn record(
     watching: &Mutex<Option<Session>>,
     snapshot: impl FnOnce() -> Option<Snapshot>,
 ) -> Result<Option<SavedTitle>, AppError> {
-    let session = || watching.lock().ok().and_then(|guard| guard.clone());
-    let Some(mut seen) = session() else {
+    let Some(mut seen) = watching.lock().ok().and_then(|guard| guard.clone()) else {
         return Ok(None);
     };
     let Some(snap) = snapshot() else {
         return Ok(None);
     };
     let writes = progress::step(&mut seen, snap);
-    if session().is_none_or(|current| current.id != seen.id) {
+    // The session keeps what was seen even if saving it fails: the next
+    // snapshot is compared with where the player was, not with what is stored
+    match watching.lock() {
+        Ok(mut guard) => match guard.as_mut() {
+            Some(current) if current.id == seen.id => *current = seen,
+            _ => return Ok(None),
+        },
+        Err(_) => return Ok(None),
+    }
+    if writes.is_empty() {
         return Ok(None);
     }
-    let removed = if writes.is_empty() {
-        None
-    } else {
-        progress::apply(&*pool.get()?, &writes, now())?
-    };
-    // Last, so that what could not be saved is seen again by the next one
-    if let Ok(mut guard) = watching.lock() {
-        if let Some(current) = guard.as_mut().filter(|current| current.id == seen.id) {
-            *current = seen;
-        }
-    }
-    Ok(removed)
+    Ok(progress::apply(&*pool.get()?, &writes, now())?)
 }
 
 fn record_blocking(state: &AppState) {
@@ -193,6 +190,8 @@ mod tests {
     use crate::epg::test_support::{pool_in, TestDir};
     use std::sync::mpsc;
 
+    const SAVED_AT: &str = "2026-12-28T10:00:00.000Z";
+
     #[tokio::test]
     async fn recordings_are_stored_in_the_order_they_were_taken() {
         let turns = Arc::default();
@@ -249,7 +248,7 @@ mod tests {
         let channel_id = create_test_channel(&conn, playlist_id, "Heat (1995)");
         conn.execute("UPDATE channels SET content_type = 'vod'", [])
             .unwrap();
-        save_channel(&conn, channel_id, false, "2026-12-28T10:00:00.000Z").unwrap();
+        save_channel(&conn, channel_id, false, SAVED_AT).unwrap();
         let session = Session {
             id: 1,
             channel_id,
@@ -272,24 +271,55 @@ mod tests {
         assert!(watching.lock().unwrap().as_ref().unwrap().film_past_end);
     }
 
+    /// Records a snapshot whose write is refused.
+    fn record_refused(
+        pool: &Pool<SqliteConnectionManager>,
+        watching: &Mutex<Option<Session>>,
+        snapshot: impl FnOnce() -> Option<Snapshot>,
+    ) {
+        let execute = |sql: &str| pool.get().unwrap().execute_batch(sql).unwrap();
+        execute(
+            "CREATE TRIGGER refuse BEFORE INSERT ON watch_progress
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        );
+        assert!(record(pool, watching, snapshot).is_err());
+        execute("DROP TRIGGER refuse");
+    }
+
     #[test]
-    fn a_film_whose_end_could_not_be_saved_is_finished_by_the_next_recording() {
-        let dir = TestDir::new("progress-retry");
+    fn a_film_taken_back_is_finished_again_though_that_was_not_saved() {
+        let dir = TestDir::new("progress-film-refused");
         let (pool, session) = saved_film(&dir);
+        let channel_id = session.channel_id;
         let watching = Mutex::new(Some(session));
-        pool.get()
-            .unwrap()
-            .execute_batch(
-                "CREATE TRIGGER refuse BEFORE INSERT ON watch_progress
-                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
-            )
-            .unwrap();
-        assert!(record(&pool, &watching, at(91.0)).is_err());
-        pool.get()
-            .unwrap()
-            .execute_batch("DROP TRIGGER refuse")
-            .unwrap();
-        assert!(record(&pool, &watching, at(92.0)).unwrap().is_some());
+        assert!(record(&pool, &watching, at(95.0)).unwrap().is_some());
+        save_channel(&pool.get().unwrap(), channel_id, false, SAVED_AT).unwrap();
+        record_refused(&pool, &watching, at(50.0));
+        assert!(record(&pool, &watching, at(95.0)).unwrap().is_some());
+    }
+
+    #[test]
+    fn going_back_an_episode_marks_none_watched_though_the_jump_was_not_saved() {
+        let dir = TestDir::new("progress-episode-refused");
+        let (pool, session) = saved_film(&dir);
+        let watching = Mutex::new(Some(Session {
+            episodes: ["e1", "e2", "e3"].map(String::from).to_vec(),
+            ..session
+        }));
+        let entry = |playlist_pos| {
+            move || {
+                Some(Snapshot {
+                    playlist_pos,
+                    ..at(10.0)().unwrap()
+                })
+            }
+        };
+        record(&pool, &watching, entry(0)).unwrap();
+        record_refused(&pool, &watching, entry(2));
+        record(&pool, &watching, entry(1)).unwrap();
+        let rows = progress::list(&pool.get().unwrap(), 1).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| !row.watched), "{rows:?}");
     }
 
     #[test]
