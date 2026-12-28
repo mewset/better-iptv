@@ -129,14 +129,18 @@ pub fn insert(conn: &Connection, t: &SavedTitle) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-/// Returns the removed row, `None` if there was none.
+/// Returns the removed row, `None` if there was none. The row is read before it
+/// is deleted, so one that cannot be read stays.
 pub fn delete(conn: &Connection, id: i64) -> Result<Option<SavedTitle>> {
-    conn.query_row(
-        &format!("DELETE FROM watch_later WHERE id = ?1 RETURNING {COLUMNS}"),
-        params![id],
-        map_row,
-    )
-    .optional()
+    let removed = conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM watch_later WHERE id = ?1"),
+            params![id],
+            map_row,
+        )
+        .optional()?;
+    conn.execute("DELETE FROM watch_later WHERE id = ?1", params![id])?;
+    Ok(removed)
 }
 
 pub fn set_four_k(conn: &Connection, id: i64, four_k: bool) -> Result<()> {
@@ -324,6 +328,21 @@ mod tests {
         assert_eq!(delete(&conn, t.id).unwrap(), Some(t.clone()));
         assert!(titles(&conn, playlist_id).is_empty());
         assert_eq!(delete(&conn, t.id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_row_that_cannot_be_read_is_not_deleted() {
+        let (conn, playlist_id) = setup();
+        let id = insert(&conn, &saved(playlist_id, "Heat")).unwrap();
+        conn.execute("UPDATE watch_later SET alt_titles = '[\"Hetta\"'", [])
+            .unwrap();
+
+        assert!(delete(&conn, id).is_err());
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM watch_later", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert_eq!(delete(&conn, id + 1).unwrap(), None);
     }
 
     #[test]
