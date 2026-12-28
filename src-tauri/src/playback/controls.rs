@@ -27,11 +27,10 @@ pub fn install(dir: &Path) -> io::Result<PathBuf> {
     super::install_script(dir, "player-controls.lua", SCRIPT)
 }
 
-/// The mpv arguments that load the controls. `titles` are the queued
-/// episodes', in playlist order; empty for a film or a channel.
-pub fn args(controls: &PlayerControls, titles: &[String]) -> Vec<String> {
+/// The mpv arguments that load the controls.
+pub fn args(controls: &PlayerControls) -> Vec<String> {
     // `-append` takes one key=value with the value as it stands, so commas
-    // and quotes in a title are safe
+    // and quotes in a name are safe
     let option =
         |key: &str, value: &str| format!("--script-opts-append=biptv-player-{key}={value}");
     let mut args = vec![
@@ -40,9 +39,6 @@ pub fn args(controls: &PlayerControls, titles: &[String]) -> Vec<String> {
     ];
     if let Some(series) = controls.series.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push(option("series", series.trim()));
-    }
-    if !titles.is_empty() {
-        args.push(option("episodes", &serde_json::json!(titles).to_string()));
     }
     args
 }
@@ -62,7 +58,7 @@ mod tests {
     #[test]
     fn a_channel_gets_the_script_and_the_live_flag() {
         assert_eq!(
-            args(&controls(true, None), &[]),
+            args(&controls(true, None)),
             [
                 "--script=/data/player-controls.lua",
                 "--script-opts-append=biptv-player-live=yes",
@@ -71,18 +67,13 @@ mod tests {
     }
 
     #[test]
-    fn episodes_get_their_series_and_every_title() {
-        let titles = [
-            "S1 E1 · \"Pilot\", part 1".to_string(),
-            "S1 E2 · Two".to_string(),
-        ];
+    fn episodes_get_their_series() {
         assert_eq!(
-            args(&controls(false, Some("The Expanse")), &titles),
+            args(&controls(false, Some("The Expanse"))),
             [
                 "--script=/data/player-controls.lua",
                 "--script-opts-append=biptv-player-live=no",
                 "--script-opts-append=biptv-player-series=The Expanse",
-                r#"--script-opts-append=biptv-player-episodes=["S1 E1 · \"Pilot\", part 1","S1 E2 · Two"]"#,
             ]
         );
     }

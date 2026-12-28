@@ -208,6 +208,8 @@ pub struct MpvPlaybackOptions<'a> {
     pub controls: Option<&'a super::controls::PlayerControls>,
     /// Opens a stream again when its connection is lost.
     pub reconnect: Option<&'a super::reconnect::Reconnect>,
+    /// Names the episodes of a queue and resumes the first (`queue`).
+    pub queue_script: Option<&'a std::path::Path>,
 }
 
 impl MpvPlayer {
@@ -392,7 +394,7 @@ impl MpvPlayer {
         let mut cmd = mpv_command();
         Self::apply_args(&mut cmd, options);
         if let Some(controls) = options.controls {
-            cmd.args(super::controls::args(controls, &[]));
+            cmd.args(super::controls::args(controls));
         }
         cmd.args(Self::stream_args(url, options));
 
@@ -401,40 +403,25 @@ impl MpvPlayer {
         self.launch(&mut cmd, multiple_windows)
     }
 
-    /// One stream, under its channel's or film's name: MPV's own controls
+    /// One stream, in a per-file option group (`--{ ... --}`) when it has
+    /// options of its own: its channel's or film's name, as MPV's own controls
     /// show the media title, which is otherwise the stream's file name
-    /// ("916783.m3u8").
+    /// ("916783.m3u8"), and where to start (resuming).
     fn stream_args(url: &str, options: &MpvPlaybackOptions) -> Vec<String> {
-        let titles: Vec<String> = options.title.map(str::to_string).into_iter().collect();
-        Self::queue_args(&[url.to_string()], &titles, options.start_secs)
-    }
-
-    /// The files to play, each in a per-file option group (`--{ ... --}`)
-    /// when it has options of its own: its title (the window shows the
-    /// playing file's) and, for the first file only, where to start
-    /// (resuming), so the rest of a queue still starts at the beginning. A
-    /// file without either is the plain address, under its file name.
-    fn queue_args(urls: &[String], titles: &[String], start_secs: Option<f64>) -> Vec<String> {
-        let start = start_secs.filter(|s| s.is_finite() && *s > 0.0);
-        let mut args = Vec::with_capacity(urls.len() * 5);
-        for (i, url) in urls.iter().enumerate() {
-            let title = titles.get(i).map(|t| t.trim()).filter(|t| !t.is_empty());
-            let start = start.filter(|_| i == 0);
-            if title.is_none() && start.is_none() {
-                args.push(url.clone());
-                continue;
-            }
-            args.push("--{".to_string());
-            if let Some(title) = title {
-                args.push(format!("--force-media-title={title}"));
-            }
-            if let Some(start) = start {
-                args.push(format!("--start={start:.0}"));
-            }
-            args.push(url.clone());
-            args.push("--}".to_string());
+        let mut own = Vec::new();
+        if let Some(title) = options.title.map(str::trim).filter(|t| !t.is_empty()) {
+            own.push(format!("--force-media-title={title}"));
         }
-        args
+        if let Some(start) = options.start_secs.filter(|s| s.is_finite() && *s > 0.0) {
+            own.push(format!("--start={start:.0}"));
+        }
+        if own.is_empty() {
+            return vec![url.to_string()];
+        }
+        own.insert(0, "--{".to_string());
+        own.push(url.to_string());
+        own.push("--}".to_string());
+        own
     }
 
     /// Play a playlist of URLs (for series episodes). `titles` are the
@@ -458,8 +445,25 @@ impl MpvPlayer {
                 .with_context(|| format!("Queued episode {} cannot be played", i + 1))?;
         }
 
-        // Build MPV command. The window follows the title of the file that
-        // is playing, which `queue_args` sets for each one.
+        let mut cmd = Self::queue_command(options);
+
+        // Log and spawn
+        Self::log_command(&cmd, Some(urls.len()));
+        let window = self.launch(&mut cmd, multiple_windows)?;
+        let player = match window {
+            PlayerWindow::Main => self.process.as_mut(),
+            PlayerWindow::Extra => self.extra.last_mut(),
+        };
+        if let Some(stdin) = player.and_then(|child| child.stdin.take()) {
+            send_queue(stdin, super::queue::playlist(urls, titles));
+        }
+        Ok(window)
+    }
+
+    /// The command for a queue. The window follows the title of the file that
+    /// is playing. The episodes themselves are not in it: mpv reads them from
+    /// its standard input (`queue`).
+    fn queue_command(options: &MpvPlaybackOptions) -> Command {
         let mut cmd = mpv_command();
         let queue_options = MpvPlaybackOptions {
             title: Some(QUEUE_WINDOW_TITLE),
@@ -468,15 +472,12 @@ impl MpvPlayer {
         Self::apply_args(&mut cmd, &queue_options);
 
         if let Some(controls) = options.controls {
-            cmd.args(super::controls::args(controls, titles));
+            cmd.args(super::controls::args(controls));
         }
 
-        // Add all URLs as arguments (MPV will play them in sequence)
-        cmd.args(Self::queue_args(urls, titles, options.start_secs));
-
-        // Log and spawn
-        Self::log_command(&cmd, Some(urls.len()));
-        self.launch(&mut cmd, multiple_windows)
+        cmd.args(super::queue::args(options.queue_script, options.start_secs));
+        cmd.stdin(Stdio::piped());
+        cmd
     }
 
     /// Stop the followed window. Extra windows play on: the viewer closes
@@ -543,6 +544,16 @@ fn spawn_child(cmd: &mut Command) -> Result<Child> {
         std::thread::spawn(move || relay_output(err, std::io::stderr()));
     }
     Ok(child)
+}
+
+/// Hand mpv its queue. On a thread of its own, as a pipe takes only so much
+/// before mpv reads it, which it does once it has started.
+fn send_queue(mut to: impl Write + Send + 'static, playlist: String) {
+    std::thread::spawn(move || {
+        if let Err(e) = to.write_all(playlist.as_bytes()) {
+            warn!("mpv did not take the whole queue: {e}");
+        }
+    });
 }
 
 /// Pass mpv's lines on without the addresses in them. Reads until mpv closes
@@ -1086,6 +1097,7 @@ mod tests {
             start_secs: None,
             controls: None,
             reconnect: None,
+            queue_script: None,
         }
     }
 
@@ -1099,31 +1111,66 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_file_starts_at_the_resume_point() {
-        let urls = vec!["http://a/1".to_string(), "http://a/2".to_string()];
-        let titles = vec!["One".to_string(), "Two".to_string()];
+    fn a_stream_starts_at_the_resume_point() {
+        let args_from = |start_secs, title| {
+            MpvPlayer::stream_args(
+                "http://a/1",
+                &MpvPlaybackOptions {
+                    start_secs,
+                    title,
+                    ..bare_options()
+                },
+            )
+        };
         assert_eq!(
-            MpvPlayer::queue_args(&urls, &titles, Some(1234.4)),
+            args_from(Some(1234.4), Some("One")),
             [
                 "--{",
                 "--force-media-title=One",
                 "--start=1234",
                 "http://a/1",
-                "--}",
-                "--{",
-                "--force-media-title=Two",
-                "http://a/2",
-                "--}",
+                "--}"
             ]
         );
         assert_eq!(
-            MpvPlayer::queue_args(&urls, &[], Some(0.0)),
-            ["http://a/1", "http://a/2"]
-        );
-        assert_eq!(
-            MpvPlayer::queue_args(&urls[..1], &[], Some(90.0)),
+            args_from(Some(90.0), None),
             ["--{", "--start=90", "http://a/1", "--}"]
         );
+        assert_eq!(args_from(Some(0.0), None), ["http://a/1"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_queue_reaches_the_player_whole() {
+        // More than a pipe holds, to a player that is slow to read it
+        let queue = "http://a/series/user/password/1.mkv\n".repeat(20_000);
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 0.2; exec wc -c"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        send_queue(child.stdin.take().unwrap(), queue.clone());
+        let out = child.wait_with_output().unwrap();
+        let read: usize = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        assert_eq!(read, queue.len());
+    }
+
+    #[test]
+    fn a_queue_is_read_from_standard_input() {
+        // On the command line a series of some 250 episodes did not start on
+        // Windows, which takes 32,767 characters for all of it (#125).
+        let script = PathBuf::from("/data/queue.lua");
+        let cmd = MpvPlayer::queue_command(&MpvPlaybackOptions {
+            queue_script: Some(&script),
+            start_secs: Some(90.0),
+            ..bare_options()
+        });
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert!(args.ends_with(&[
+            "--playlist=-".into(),
+            "--script=/data/queue.lua".into(),
+            "--script-opts-append=biptv-queue-start=90".into(),
+        ]));
     }
 
     #[cfg(unix)]
@@ -1140,28 +1187,6 @@ mod tests {
         };
         assert!(binds(&main));
         assert!(!binds(&extra));
-    }
-
-    #[test]
-    fn every_queued_episode_carries_its_own_title() {
-        let urls = vec![
-            "http://a/1.mp4".to_string(),
-            "http://a/2.mp4".to_string(),
-            "http://a/3.mp4".to_string(),
-        ];
-        let titles = vec!["Pilot".to_string(), "  ".to_string()];
-        assert_eq!(
-            MpvPlayer::queue_args(&urls, &titles, None),
-            [
-                "--{",
-                "--force-media-title=Pilot",
-                "http://a/1.mp4",
-                "--}",
-                // No title of its own: the plain address, under its file name
-                "http://a/2.mp4",
-                "http://a/3.mp4",
-            ]
-        );
     }
 
     #[test]

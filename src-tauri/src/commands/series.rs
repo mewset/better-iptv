@@ -1,4 +1,6 @@
-use crate::commands::playback::{build_playback_options, player_controls, reconnect_script};
+use crate::commands::playback::{
+    build_playback_options, player_controls, queue_script, reconnect_script,
+};
 use crate::commands::playlist::get_playlist_user_agent;
 use crate::commands::{progress, with_db};
 use crate::db::queries;
@@ -85,6 +87,7 @@ pub async fn play_episode_with_season(
         let name = series.as_ref().map(|c| c.name.clone());
         settings.controls = player_controls(conn, db_path.parent(), false, name)?;
         settings.reconnect = reconnect_script(db_path.parent(), false);
+        settings.queue_script = queue_script(db_path.parent());
         Ok((series, settings))
     })
     .await?;
@@ -158,6 +161,7 @@ pub async fn play_series_episodes(
         let name = series.as_ref().map(|c| c.name.clone());
         settings.controls = player_controls(conn, db_path.parent(), false, name)?;
         settings.reconnect = reconnect_script(db_path.parent(), false);
+        settings.queue_script = queue_script(db_path.parent());
         Ok((ordered, series, settings))
     })
     .await?;

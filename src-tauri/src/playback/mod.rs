@@ -2,6 +2,7 @@ pub mod controls;
 pub mod ipc;
 pub mod mpv;
 pub mod progress;
+pub mod queue;
 pub mod reconnect;
 
 use crate::error::AppError;
@@ -48,6 +49,8 @@ pub struct PlaybackSettings {
     pub controls: Option<controls::PlayerControls>,
     /// Opens a stream again when its connection is lost.
     pub reconnect: Option<reconnect::Reconnect>,
+    /// Names the episodes of a queue and resumes the first.
+    pub queue_script: Option<PathBuf>,
 }
 
 impl PlaybackSettings {
@@ -66,6 +69,7 @@ impl PlaybackSettings {
             start_secs: self.start_secs,
             controls: self.controls.as_ref(),
             reconnect: self.reconnect.as_ref(),
+            queue_script: self.queue_script.as_deref(),
         }
     }
 }
@@ -221,6 +225,7 @@ mod tests {
             multiple_windows: false,
             controls: None,
             reconnect: None,
+            queue_script: None,
         }
     }
 
