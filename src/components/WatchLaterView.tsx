@@ -30,6 +30,8 @@ interface WatchLaterViewProps {
   /** Draws the poster of a title the library has. */
   renderReady: (title: ReadyTitle) => ReactNode;
   onOpenReady: (title: ReadyTitle) => void;
+  /** Told which rows of `ready` are in view, when that may have changed. */
+  onRowsInView: (first: number, last: number) => void;
   onOpenMissing: (item: WatchLaterItem) => void;
   onRemove: (item: WatchLaterItem) => void;
   /** The empty list's button. */
@@ -79,6 +81,7 @@ export function WatchLaterView({
   waiting,
   renderReady,
   onOpenReady,
+  onRowsInView,
   onOpenMissing,
   onRemove,
   onSearch,
@@ -144,6 +147,22 @@ export function WatchLaterView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** The rows whose first card reaches into the list's part of the screen. */
+  const reportRows = () => {
+    const list = scrollerRef.current?.getBoundingClientRect();
+    const rows = parts.ready.nav.gridProps.ref.current?.children;
+    if (!list || !rows) return;
+    const inView = Array.from(rows, (row) => {
+      const card = row.firstElementChild?.getBoundingClientRect();
+      return card !== undefined && card.bottom >= list.top && card.top <= list.bottom;
+    });
+    const first = inView.indexOf(true);
+    if (first !== -1) onRowsInView(first, inView.lastIndexOf(true));
+  };
+  // `grid` changes with the size of the window
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(reportRows, [readyItems, grid]);
+
   // A title that leaves the list takes its card along, and the focus with it
   // if a button on the card had it. The browser would leave it on nothing:
   // the card that took its place gets it instead.
@@ -193,6 +212,7 @@ export function WatchLaterView({
       aria-label="Watch later"
       onScroll={(e) => {
         if (scrollTopRef) scrollTopRef.current = e.currentTarget.scrollTop;
+        reportRows();
       }}
       onFocus={(e) => {
         const cell = e.target.closest<globalThis.HTMLElement>('[data-grid-index]');

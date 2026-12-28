@@ -24,6 +24,7 @@ function props(extra: Partial<Props> = {}): Props {
     waiting: [waitingItem(4, 'Dune: Part Three'), waitingItem(5, 'Shrek 5')],
     renderReady: ({ channel }) => <button type="button">{`Remove ${channel.name}`}</button>,
     onOpenReady: vi.fn(),
+    onRowsInView: vi.fn(),
     onOpenMissing: vi.fn(),
     onRemove: vi.fn(),
     onSearch: vi.fn(),

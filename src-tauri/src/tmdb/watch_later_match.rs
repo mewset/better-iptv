@@ -31,9 +31,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const CHANGED_EVENT: &str = "watch-later-changed";
 
-/// A new title's names are rare in a library, so this is only reached when
-/// many titles wait. The next run goes on where this one stopped.
-const MAX_SEARCHES: usize = 10;
+/// How many requests of each kind, translations and searches, one run makes:
+/// the key may be shared by everyone. Only reached when many titles wait, and
+/// the next run goes on where this one stopped.
+const MAX_REQUESTS: usize = 10;
 
 #[derive(Serialize, Clone)]
 struct ChangedEvent {
@@ -175,7 +176,7 @@ fn missing_titles(
 }
 
 /// Fill in the names the titles go by in other languages, once per title.
-/// Stops at the first request without an answer; the next run tries again.
+/// `MAX_REQUESTS` at most, until one gets no answer; the next run goes on.
 async fn fetch_translations<T, TFut>(
     pool: &Pool<SqliteConnectionManager>,
     titles: &mut [SavedTitle],
@@ -185,7 +186,11 @@ where
     T: Fn(Kind, i64) -> TFut,
     TFut: Future<Output = Result<Option<Vec<String>>, AppError>>,
 {
+    let mut asked = 0;
     for t in titles.iter_mut().filter(|t| t.alt_titles.is_empty()) {
+        if asked == MAX_REQUESTS {
+            break;
+        }
         let (Some(tmdb_id), Some(kind)) = (t.tmdb_id, Kind::from_content_type(&t.content_type))
         else {
             continue;
@@ -198,6 +203,7 @@ where
         {
             continue;
         }
+        asked += 1;
         let Some(mut names) = translations(kind, tmdb_id).await? else {
             break;
         };
@@ -275,7 +281,7 @@ fn needs_search(conn: &Connection, key: &TmdbKey, saved_at: &str) -> Result<bool
     Ok(before_the_save || !row_is_fresh(conn, key)?)
 }
 
-/// Runs the searches one at a time, `MAX_SEARCHES` at most, until one gets no
+/// Runs the searches one at a time, `MAX_REQUESTS` at most, until one gets no
 /// answer. True when at least one result was stored.
 async fn run_searches<F, Fut>(
     pool: &Pool<SqliteConnectionManager>,
@@ -289,7 +295,7 @@ where
 {
     let mut stored = 0;
     for planned in searches {
-        if stored == MAX_SEARCHES {
+        if stored == MAX_REQUESTS {
             break;
         }
         let claim = claim_key(&planned.key);
@@ -613,6 +619,36 @@ mod tests {
         }
         assert_eq!(run(&pool, playlist_id, 99).await.0.len(), 10);
         assert_eq!(run(&pool, playlist_id, 99).await.0.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_run_asks_for_ten_translations_and_the_next_goes_on() {
+        let (pool, playlist_id) = pool();
+        for id in 1..=12 {
+            insert(
+                &pool,
+                &waiting(playlist_id, Some(id), &format!("Film {id}")),
+            );
+        }
+        let session = Arc::new(TmdbSession::default());
+        let mut asked_per_run = Vec::new();
+        for _ in 0..3 {
+            let asked = RefCell::new(0);
+            match_titles(
+                &pool,
+                &session,
+                playlist_id,
+                |_, _| {
+                    *asked.borrow_mut() += 1;
+                    async { Ok(Some(Vec::new())) }
+                },
+                |job| async move { panic!("searched {job:?}") },
+            )
+            .await
+            .unwrap();
+            asked_per_run.push(asked.into_inner());
+        }
+        assert_eq!(asked_per_run, [10, 2, 0]);
     }
 
     #[tokio::test]

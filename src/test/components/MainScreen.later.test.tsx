@@ -833,6 +833,36 @@ describe('MainScreen: Watch later', () => {
     );
   });
 
+  describe('the TMDB cards of a long list', () => {
+    beforeEach(layOutCards);
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+    const films = Array.from({ length: 200 }, (_, i) => channel(1000 + i, `Film ${i}`));
+    const asked = () =>
+      calls('get_tmdb_cards').flatMap(([, args]) => (args as { channelIds: number[] }).channelIds);
+
+    it('are asked for the rows in view and a few past them', async () => {
+      list = films.map((c, i) => savedItem(100 + i, c.name, { channel_ids: [c.id] }));
+      usePlayerStore.getState().setChannels(films);
+      await renderSettled(<MainScreen />);
+      await ready();
+      // Four to a row: the first is in view, and five more are looked ahead to
+      const ids = (from: number, to: number) => films.slice(from, to).map((c) => c.id);
+      await waitFor(() => expect(asked()).toContain(1000));
+      const beyond = () => asked().filter((id) => id >= 1024 && id < 1190);
+      expect(beyond()).toEqual([]);
+
+      const region = screen.getByRole('region', { name: 'Watch later' });
+      // Row 21 at the top: each card is on a line of its own in this layout
+      region.scrollTop = 20 * 4 * 300;
+      fireEvent.scroll(region);
+      await waitFor(() => expect(asked()).toEqual(expect.arrayContaining(ids(60, 100))));
+      expect(asked().filter((id) => id >= 1024 && id < 1060)).toEqual([]);
+      expect(asked().filter((id) => id >= 1108 && id < 1190)).toEqual([]);
+    });
+  });
+
   it('keeps "New" through a title, Settings and a search, until the section is left', async () => {
     await renderSettled(<MainScreen />);
     fireEvent.click(within(await ready()).getAllByRole('article')[0]);

@@ -268,6 +268,64 @@ describe('titles that arrived', () => {
     expect(toast()).toBeNull();
   });
 
+  describe('that the parental settings hide from the list', () => {
+    const block = (ids: number[], visibility: 'hide' | 'lock' = 'hide') =>
+      usePlayerStore.setState({
+        parentalEnabled: true,
+        parentalVisibility: visibility,
+        blockedChannelIds: new Set(ids),
+      });
+    const waited = [waiting(1, 'Shrek 5'), waiting(2, 'Dune'), waiting(3, 'Alien')];
+    const all = [arrived(1, 'Shrek 5'), arrived(2, 'Dune'), arrived(3, 'Alien')];
+
+    it('are neither named nor counted', async () => {
+      block([10]);
+      list = waited;
+      await load(1);
+      list = all;
+      await load(1);
+      expect(toast()?.message).toBe('Now in your library: Dune and 1 more');
+    });
+
+    it('say nothing when there is no other', async () => {
+      block([10]);
+      list = waited;
+      await load(1);
+      list = [all[0], waited[1], waited[2]];
+      await load(1);
+      expect(toast()).toBeNull();
+    });
+
+    it('are told of as the list shows them: locked, or in a version that is allowed', async () => {
+      block([10], 'lock');
+      list = [waited[0]];
+      await load(1);
+      list = [all[0]];
+      await load(1);
+      expect(toast()?.message).toBe('Now in your library: Shrek 5');
+
+      usePlayerStore.getState().dismissToast();
+      block([20]);
+      list = [waited[1]];
+      await load(1);
+      list = [arrived(2, 'Dune')].map((i) => ({ ...i, channel_ids: [20, 30] }));
+      await load(1);
+      expect(toast()?.message).toBe('Now in your library: Dune');
+    });
+  });
+
+  it('waits for the rows: the backend can know of them before the library on screen', async () => {
+    usePlayerStore.getState().setChannels([]);
+    list = [waiting(1, 'Shrek 5')];
+    await load(1);
+    list = [arrived(1, 'Shrek 5')];
+    await load(1);
+    expect(toast()).toBeNull();
+    usePlayerStore.getState().setChannels([film(10, 'Shrek 5')]);
+    await load(1);
+    expect(toast()?.message).toBe('Now in your library: Shrek 5');
+  });
+
   it('says nothing on the first load, nor after a profile switch', async () => {
     list = [arrived(1, 'Shrek 5')];
     await load(1);

@@ -23,6 +23,7 @@ import type { Channel, Playlist } from '../../types';
 import * as logoFallback from '../../lib/logoFallback';
 import { applyTheme } from '../../lib/theme';
 import { useEpgStore } from '../../stores/epg-store';
+import { useWatchLaterStore } from '../../stores/watch-later-store';
 import { epgSource, epgStatus } from '../epgFixtures';
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -259,6 +260,23 @@ describe('Settings as a view', () => {
     expect(setSetting).toHaveBeenCalledWith('tmdb_enabled', '1');
     expect(setSetting).toHaveBeenCalledWith('tmdb_api_key', '');
     expect(deleteTmdbCache).toHaveBeenCalled();
+  });
+
+  it('Save reads Watch later again when TMDB is turned off, for its pictures', async () => {
+    const load = vi.spyOn(useWatchLaterStore.getState(), 'load').mockResolvedValue();
+    await renderSettings();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(setSetting).toHaveBeenCalledWith('tmdb_language', 'en-US'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled());
+    expect(load).not.toHaveBeenCalled();
+
+    fireEvent.mouseDown(screen.getByRole('tab', { name: /^metadata$/i }));
+    await screen.findByRole('heading', { level: 1, name: 'Metadata' });
+    fireEvent.click(screen.getByRole('checkbox', { name: /tmdb/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(setSetting).toHaveBeenCalledWith('tmdb_enabled', '0'));
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    load.mockRestore();
   });
 
   it('Save writes tmdb_background_enrich after tmdb_api_key, false once the key is emptied', async () => {

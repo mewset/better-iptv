@@ -12,7 +12,7 @@ use crate::db::{queries, write_transaction};
 use crate::error::AppError;
 use crate::playback::progress::take_back_mark;
 use crate::state::AppState;
-use crate::tmdb::keys::{handle_unauthorized, read_language, resolve_key};
+use crate::tmdb::keys::{handle_unauthorized, read_key_settings, read_language, resolve_key};
 use crate::tmdb::title_keys::TitleKeys;
 use crate::tmdb::types::SearchHit;
 use crate::tmdb::watch_later_match::schedule_watch_later_match;
@@ -184,10 +184,13 @@ pub fn watch_later_items(
         mut channels,
         ..
     } = current_list(conn, keys, playlist_id)?;
+    // As for the library's own cards, nothing is loaded from TMDB while it is off
+    let shows_pictures = read_key_settings(conn)?.enabled;
     Ok(titles
         .into_iter()
         .map(|saved| WatchLaterItem {
-            poster_url: image_url(saved.poster_path.as_deref(), ImageSize::CardPoster),
+            poster_url: image_url(saved.poster_path.as_deref(), ImageSize::CardPoster)
+                .filter(|_| shows_pictures),
             channel_ids: channels.remove(&saved.id).unwrap_or_default(),
             saved,
         })
@@ -510,11 +513,13 @@ mod tests {
     use super::*;
     use crate::db::models::Channel;
     use crate::db::mutations::{
-        create_channel, delete_tmdb_cache, set_tmdb_manual, upsert_tmdb_details, upsert_tmdb_search,
+        create_channel, delete_tmdb_cache, set_setting, set_tmdb_manual, upsert_tmdb_details,
+        upsert_tmdb_search,
     };
     use crate::db::test_helpers::{create_test_playlist, setup_test_db, tmdb_row};
     use crate::db::watch_later::SavedState;
     use crate::epg::test_support::{pool_in, TestDir};
+    use crate::tmdb::keys::TMDB_ENABLED_KEY;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
 
     const NOW: &str = "2026-12-28T10:00:00.000Z";
@@ -861,6 +866,18 @@ mod tests {
             assert_eq!(item.saved.added_at, NOW);
             assert_eq!(item.saved.state, SavedState::Seen);
         }
+    }
+
+    #[test]
+    fn a_list_has_no_pictures_while_tmdb_is_off() {
+        let db = Db::new();
+        db.save_title(949, "Heat");
+        let shows_picture = || db.item().poster_url.is_some();
+        assert!(shows_picture());
+        set_setting(&db.conn, TMDB_ENABLED_KEY, "0").unwrap();
+        assert!(!shows_picture());
+        set_setting(&db.conn, TMDB_ENABLED_KEY, "1").unwrap();
+        assert!(shows_picture());
     }
 
     #[test]

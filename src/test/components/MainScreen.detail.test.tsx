@@ -226,6 +226,7 @@ describe('MainScreen opens the detail view', () => {
 
   it('a corrected match reloads Watch later', async () => {
     setupInvoke(true);
+    const { matchChanges } = usePlayerStore.getState();
     render(<MainScreen />);
     fireEvent.click((await screen.findAllByRole('article'))[0]);
     fireEvent.click(await screen.findByRole('button', { name: 'Find on TMDB' }));
@@ -233,6 +234,8 @@ describe('MainScreen opens the detail view', () => {
     await waitFor(() => expect(calls('get_watch_later')).toHaveLength(1));
     fireEvent.click(await within(dialog).findByRole('button', { name: 'Not on TMDB' }));
     await waitFor(() => expect(calls('get_watch_later')).toHaveLength(2));
+    // And a search open behind the page asks TMDB again
+    expect(usePlayerStore.getState().matchChanges).toBe(matchChanges + 1);
   });
 
   it('a match that is stored after a profile switch reloads the list of the new profile', async () => {

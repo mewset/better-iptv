@@ -38,8 +38,10 @@ export function useTmdbTitleSearch(
 ): { status: TmdbSearchStatus; movies: TitleHit[]; series: TitleHit[]; retry: () => void } {
   // Known from boot: without it every key would flash "Searching TMDB…"
   const off = usePlayerStore((s) => s.tmdbStatus?.enabled === false);
-  // Which rows are a title is part of the answer, so a refresh outdates it
+  // Which rows are a title is part of the answer, so a refresh outdates it,
+  // and so does a match corrected by hand
   const refreshes = usePlayerStore((s) => s.playlistRefreshes);
+  const matchChanges = usePlayerStore((s) => s.matchChanges);
   const [answers, setAnswers] = useState(NO_ANSWERS);
 
   const text = typed.trim();
@@ -57,7 +59,7 @@ export function useTmdbTitleSearch(
   const keyOf = (query: string) =>
     off || playlistId === null || query.trim().length < MIN_QUERY_LENGTH
       ? null
-      : `${search.number}\n${refreshes}\n${query.trim()}`;
+      : `${search.number}\n${refreshes}\n${matchChanges}\n${query.trim()}`;
 
   const key = keyOf(typed);
   const answered = key !== null && answers.has(key);

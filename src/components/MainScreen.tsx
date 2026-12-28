@@ -61,6 +61,7 @@ import { startEpgEvents } from '../lib/epgEvents';
 import { startWatchLaterEvents } from '../lib/watchLaterEvents';
 import {
   currentRow,
+  listedTitles,
   neighbourOf,
   readyTitles,
   rowsById,
@@ -382,15 +383,18 @@ export default function MainScreen() {
   const homeAvailable = homeGateOpen(tmdbStatus);
 
   // Start on Home once, when the first status arrives and the user is still
-  // on the default section. Any later status change only closes the gate.
+  // on the default section and has not begun to search. Any later status
+  // change only closes the gate.
   const startSectionDecided = useRef(hadStatusOnMount.current);
   useEffect(() => {
+    if (startSectionDecided.current) return;
+    if (searchQuery !== '') startSectionDecided.current = true;
     if (startSectionDecided.current || tmdbStatus === null) return;
     startSectionDecided.current = true;
     if (homeAvailable && usePlayerStore.getState().contentTypeFilter === 'live') {
       setContentTypeFilter('home');
     }
-  }, [tmdbStatus, homeAvailable, setContentTypeFilter]);
+  }, [searchQuery, tmdbStatus, homeAvailable, setContentTypeFilter]);
 
   // The movie or series open in the detail view.
   const [detailChannel, setDetailChannel] = useState<Channel | null>(null);
@@ -443,11 +447,10 @@ export default function MainScreen() {
   const [stalePlaylistId, setStalePlaylistId] = useState<number | null>(null);
   const [showRefreshModal, setShowRefreshModal] = useState(false);
 
-  // Responsive grid configuration. Movies and series get the poster grid,
-  // but only while browsing them unfiltered: a non-empty search spans every
-  // content type (design doc: "search stays cross-type"), so a cross-type
-  // result list keeps the live-shaped grid, same as Favorites.
   const update = useUpdateCheck();
+  // Movies and series get the poster grid, channels the live one. A search
+  // shows one type at a time, each in its own; Favorites, which mixes them,
+  // has the live one.
   const kind = searching
     ? searchType === 'live'
       ? 'live'
@@ -672,14 +675,12 @@ export default function MainScreen() {
         : NO_READY,
     [homeOn, laterItems, laterRows, homeSafe]
   );
-  // The page: a title whose every version is blocked is left out in hide
-  // mode, and drawn like in Movies otherwise. A waiting title has no card
-  // that could be locked, only a name to judge it by: a blocked one is left out.
+  // The page. A waiting title has no card that could be locked, only a name to
+  // judge it by: a blocked one is left out.
   const laterOn = contentTypeFilter === 'later';
   const laterReady = useMemo(() => {
     if (!laterOn) return NO_READY;
-    const ready = readyTitles(laterItems, laterRows, (c) => shouldBlockChannel(c, homeParental));
-    return parentalVisibility === 'hide' ? ready.filter((t) => !t.blocked) : ready;
+    return listedTitles(laterItems, laterRows, homeParental, parentalVisibility);
   }, [laterOn, laterItems, laterRows, homeParental, parentalVisibility]);
   const laterWaiting = useMemo(
     () =>
@@ -954,21 +955,29 @@ export default function MainScreen() {
   // One clock for the cards' and the dock's progress and the header.
   const now = useNow();
 
+  // The rows of the Watch later page that are in view, as the page reports them
+  const [laterInView, setLaterInView] = useState({ first: 0, last: 0 });
+  const handleLaterInView = useCallback(
+    (first: number, last: number) =>
+      setLaterInView((was) => (was.first === first && was.last === last ? was : { first, last })),
+    []
+  );
   // Visible poster rows feed the TMDB lookup, after the hero candidates of
   // both sections so the banner is warm before its section opens. Live rows
   // never do.
   const visibleCardIds = useMemo(() => {
+    const { first, last } = laterInView;
     const ids: number[] = [
       ...heroWarmupIds,
       ...homeCardIds,
-      ...laterReady.map((t) => t.channel.id),
+      ...lookAheadChannels(laterReady, columns, false, first, last).map((t) => t.channel.id),
     ];
     for (const c of visibleChannels) {
       // Live rows (search results, Favorites) still hold movies and series.
       if (kind === 'poster' || c.content_type !== 'live') ids.push(c.id);
     }
     return ids;
-  }, [kind, heroWarmupIds, homeCardIds, laterReady, visibleChannels]);
+  }, [kind, columns, heroWarmupIds, homeCardIds, laterReady, laterInView, visibleChannels]);
   useTmdbCards(visibleCardIds);
 
   /** Every way into a title's page comes through here, so Back knows which card to return to. */
@@ -1815,6 +1824,7 @@ export default function MainScreen() {
                 />
               )}
               onOpenReady={({ channel, item }) => openSaved(channel, item)}
+              onRowsInView={handleLaterInView}
               onOpenMissing={openWaiting}
               onRemove={removeFromLater}
               onSearch={() => searchInputRef.current?.focus()}
@@ -2146,8 +2156,9 @@ export default function MainScreen() {
         onClose={() => setMatchTarget(null)}
         onMatched={(details) => {
           setMatchOverride(details);
-          // Watch later follows the corrected match
+          // Watch later follows the corrected match, and so does a search
           void reloadWatchLater();
+          usePlayerStore.getState().matchChanged();
         }}
       />
 

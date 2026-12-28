@@ -716,8 +716,9 @@ fn title_rating(row: &TmdbRating) -> Option<TitleRating> {
     })
 }
 
-/// The `tmdb_enabled` setting. Off means every command answers as if no
-/// TMDB data existed, cached rows included.
+/// The `tmdb_enabled` setting. Off means that nothing is asked of TMDB and
+/// that none of its details are shown, cached ones included. The matches in
+/// the cache still tie the saved titles to their library rows.
 pub(crate) async fn feature_enabled(state: &State<'_, AppState>) -> Result<bool, AppError> {
     with_db(&state.pool, |conn| Ok(read_key_settings(conn)?.enabled)).await
 }

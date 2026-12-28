@@ -273,4 +273,15 @@ describe('useTmdbTitleSearch', () => {
     await act(async () => requests[1].resolve(found('of the second')));
     expect(result.current.movies[0].title).toBe('of the second');
   });
+
+  it('asks again when a match was changed by hand, as after a refresh', async () => {
+    const { result } = search('alien');
+    await wait(500);
+    expect(result.current.status).toBe('ok');
+    act(() => usePlayerStore.getState().matchChanged());
+    expect(result.current).toMatchObject({ status: 'loading', movies: [] });
+    await wait(500);
+    expect(result.current.status).toBe('ok');
+    expect(asked()).toHaveLength(2);
+  });
 });

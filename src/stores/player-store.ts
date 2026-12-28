@@ -166,6 +166,9 @@ interface PlayerState {
   setChannels: (channels: Channel[]) => void;
   /** Playlist refreshes whose channels are in: what was asked about the library before is outdated. */
   playlistRefreshes: number;
+  /** TMDB matches corrected by hand: TMDB's answers about the library before one are outdated. */
+  matchChanges: number;
+  matchChanged: () => void;
   /** Fetches live channels, then the library, and merges them. Never rejects. */
   loadChannels: (playlistId: number) => Promise<void>;
   /** Refetches only the library after a library-only error, else loadChannels for the current playlist. */
@@ -313,6 +316,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   channelLoad: { live: 'loading', library: 'loading' },
   pendingEpgKeys: null,
   playlistRefreshes: 0,
+  matchChanges: 0,
+  matchChanged: () => set((state) => ({ matchChanges: state.matchChanges + 1 })),
   setChannels: (channels) => {
     // Supersedes a load in flight (refresh flows and Setup)
     channelLoadToken++;

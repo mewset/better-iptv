@@ -15,6 +15,7 @@ import { logger } from '../lib/logger';
 import {
   currentRow,
   isSavedVersion,
+  listedTitles,
   readyTitles,
   rowsById,
   type ReadyTitle,
@@ -39,6 +40,8 @@ interface WatchLaterState {
   loaded: boolean;
   /** Whether reading the profile's list failed while there is none to show. */
   failed: boolean;
+  /** The titles seen waiting whose arrival has not been told yet. */
+  awaited: ReadonlySet<number>;
   /**
    * Reads the profile's list, and tells which titles arrived in the library
    * since the last read of the same profile. Never rejects.
@@ -84,6 +87,7 @@ const NOTHING_LOADED = {
   readAgainst: null,
   loaded: false,
   failed: false,
+  awaited: new Set<number>(),
 };
 
 /**
@@ -215,18 +219,41 @@ async function takenOff(title: SavedTitle, message: string, mark?: HandMark) {
 }
 
 /**
- * Titles that were waited for and that the library has now. Never in place of
- * an Undo, which could not be had back; "New" in the list tells of them too.
+ * Tells of the titles that were waited for and that the list shows now, and
+ * returns those still to be told of: the backend can know of a title before
+ * its row is on screen. Never in place of an Undo, which could not be had
+ * back; "New" in the list tells of them too.
  */
-function announceArrivals(playlistId: number, before: WatchLaterItem[], items: WatchLaterItem[]) {
-  const waited = new Set(before.filter((i) => i.state === 'waiting').map((i) => i.id));
-  const arrived = items.filter((i) => i.state === 'new' && waited.has(i.id));
-  if (arrived.length === 0 || showingNotice()?.toast.action?.label === UNDO) return;
-  const others = arrived.length > 1 ? ` and ${arrived.length - 1} more` : '';
-  notify(playlistId, `Now in your library: ${arrived[0].title}${others}`, {
-    label: 'Show',
-    run: () => usePlayerStore.getState().requestSection('later'),
-  });
+function announceArrivals(
+  playlistId: number,
+  awaited: ReadonlySet<number>,
+  items: WatchLaterItem[]
+): ReadonlySet<number> {
+  const arrived = items.filter((i) => i.state === 'new' && awaited.has(i.id));
+  if (arrived.length === 0) return awaited;
+  const s = usePlayerStore.getState();
+  const shown = listedTitles(
+    arrived,
+    rowsById(new Set(arrived.flatMap((i) => i.channel_ids)), s.channels),
+    {
+      enabled: s.parentalEnabled,
+      autoDetect: s.parentalAutoDetect,
+      blockedIds: s.blockedChannelIds,
+      blockedCategories: s.blockedCategories,
+      unlocked: s.parentalUnlocked,
+    },
+    s.parentalVisibility
+  ).map((t) => t.item);
+  if (shown.length === 0) return awaited;
+  if (showingNotice()?.toast.action?.label !== UNDO) {
+    const others = shown.length > 1 ? ` and ${shown.length - 1} more` : '';
+    notify(playlistId, `Now in your library: ${shown[0].title}${others}`, {
+      label: 'Show',
+      run: () => usePlayerStore.getState().requestSection('later'),
+    });
+  }
+  const told = new Set(shown.map((i) => i.id));
+  return new Set([...awaited].filter((id) => !told.has(id)));
 }
 
 export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
@@ -257,9 +284,11 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
     if (before.readAgainst !== readAgainst) set({ readAgainst });
     // Unchanged (nearly every reload): keep the same objects, so no card
     // re-renders for nothing. Both came from the same serializer.
-    if (before.loaded && JSON.stringify(before.items) === JSON.stringify(items)) return;
-    set(withItems(items));
-    announceArrivals(playlistId, before.items, items);
+    if (!before.loaded || JSON.stringify(before.items) !== JSON.stringify(items)) {
+      set(withItems(items));
+    }
+    const waiting = items.filter((i) => i.state === 'waiting').map((i) => i.id);
+    set({ awaited: announceArrivals(playlistId, new Set([...before.awaited, ...waiting]), items) });
   },
 
   toggleChannel: async (channel) => {

@@ -1,5 +1,6 @@
 import type { Channel } from '../types';
 import { isFourK } from './fourK';
+import { shouldBlockChannel, type ParentalBlockSettings } from './parentalControls';
 import type { TitleHit, WatchLaterItem } from './tauri';
 
 /**
@@ -119,6 +120,21 @@ export function readyTitles(
   }
   const isNew = (t: ReadyTitle) => t.item.state === 'new';
   return [...ready.filter(isNew), ...ready.filter((t) => !isNew(t))];
+}
+
+/**
+ * The part of `readyTitles` that the Watch later list shows: a title whose
+ * every version is blocked is left out in hide mode, and drawn locked or
+ * blurred otherwise.
+ */
+export function listedTitles(
+  items: WatchLaterItem[],
+  rows: ReadonlyMap<number, Channel>,
+  parental: ParentalBlockSettings,
+  visibility: 'hide' | 'lock' | 'blur'
+): ReadyTitle[] {
+  const ready = readyTitles(items, rows, (c) => shouldBlockChannel(c, parental));
+  return visibility === 'hide' ? ready.filter((t) => !t.blocked) : ready;
 }
 
 /**

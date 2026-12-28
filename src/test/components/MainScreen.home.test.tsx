@@ -208,6 +208,21 @@ describe('MainScreen: Home', () => {
     expect(mockedInvoke.mock.calls.some((c) => c[0] === 'get_home_rows')).toBe(false);
   });
 
+  it('stays where it is when a search was started before the status came', async () => {
+    let answer!: (s: unknown) => void;
+    setupInvoke(true, undefined, rows, {
+      get_tmdb_status: () => new Promise((resolve) => (answer = resolve)),
+    });
+    await renderSettled(<MainScreen />);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'title' } });
+    await act(async () => answer(status(true)));
+    expect(rail().getByRole('button', { name: 'Live TV' })).toHaveAttribute('aria-current', 'page');
+    // Nor when the search is over: the start is decided once
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+    await settle();
+    expect(rail().getByRole('button', { name: 'Live TV' })).toHaveAttribute('aria-current', 'page');
+  });
+
   it('shows and plays the titles of the library as it is after a refresh', async () => {
     let answer = rows;
     setupInvoke(true, undefined, rows, { get_home_rows: () => answer });
