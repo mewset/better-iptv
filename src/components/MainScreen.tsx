@@ -255,13 +255,14 @@ export default function MainScreen() {
   // joins the results, at their end so that no card moves; the others are
   // listed below them. The library itself is searched once per query and gone
   // through once per answer, never per render.
+  // Not under Live TV or in the guide: a search for a channel stays in the app.
+  const asksTmdb = contentTypeFilter !== 'live' && contentTypeFilter !== 'guide';
   const searchable =
-    contentTypeFilter !== 'guide' &&
-    sectionLoadStatus(contentTypeFilter, true, channelLoad) === 'loaded';
+    asksTmdb && sectionLoadStatus(contentTypeFilter, true, channelLoad) === 'loaded';
   const tmdbSearch = useTmdbTitleSearch(
     searchable ? searchQuery : '',
     currentPlaylist?.id ?? null,
-    searching ? trimmedQuery : ''
+    asksTmdb && searching ? trimmedQuery : ''
   );
   const tmdbHits = useMemo(
     () => [...tmdbSearch.movies, ...tmdbSearch.series].filter((h) => !isAdultContent(h.title)),
