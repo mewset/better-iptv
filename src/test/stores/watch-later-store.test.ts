@@ -367,6 +367,60 @@ it('a title that disappears without a word from the backend, as in a merge, says
   expect(toast()).toBeNull();
 });
 
+describe('a title that arrives while an Undo is showing', () => {
+  const dune = item(1, 'Dune');
+  /** The backend takes Dune off the list, and the reload after it finds Shrek 5 in the library. */
+  const takeOff = () => {
+    list = [arrived(2, 'Shrek 5')];
+    return stored(dune);
+  };
+  const removals: Array<[string, string, () => unknown]> = [
+    [
+      'playback',
+      'Watched. Removed Dune from Watch later',
+      () => emit('watch-later-watched', takeOff()),
+    ],
+    [
+      'a mark by hand',
+      'Watched. Removed Dune from Watch later',
+      () => {
+        overrides.set_watched = ({ watched }) => (watched ? takeOff() : null);
+        return useProgressStore.getState().setWatched(10, null, true);
+      },
+    ],
+    [
+      'Remove',
+      'Removed Dune from Watch later',
+      () => {
+        overrides.remove_from_watch_later = () => void takeOff();
+        return remove(state().items[0]);
+      },
+    ],
+  ];
+
+  it.each(removals)('%s: leaves the notice and its Undo in place', async (_, message, act) => {
+    list = [dune, waiting(2, 'Shrek 5'), waiting(3, 'Alien')];
+    await load(1);
+    startWatchLaterEvents();
+    await act();
+    await vi.waitFor(() => expect(state().items.map((i) => i.state)).toEqual(['new']));
+    expect(toast()?.message).toBe(message);
+
+    overrides.restore_to_watch_later = () => {
+      list = [dune, arrived(2, 'Shrek 5'), waiting(3, 'Alien')];
+    };
+    toast()!.action!.run();
+    await vi.waitFor(() => expect(state().items).toHaveLength(3));
+    expect(calls('restore_to_watch_later')).toEqual([{ saved: stored(dune) }]);
+
+    // The notice is gone: the next arrival is told, the one before it is not
+    usePlayerStore.getState().dismissToast();
+    list = [dune, arrived(2, 'Shrek 5'), arrived(3, 'Alien')];
+    await load(1);
+    expect(toast()?.message).toBe('Now in your library: Alien');
+  });
+});
+
 describe('a notice and its profile', () => {
   beforeEach(async () => {
     list = [item(1, 'Dune')];

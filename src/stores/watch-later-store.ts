@@ -73,20 +73,28 @@ const currentPlaylistId = () => usePlayerStore.getState().currentPlaylist?.id ??
 /** Loads the list of the profile on screen, whichever that is by now. */
 export const reloadWatchLater = () => useWatchLaterStore.getState().load(currentPlaylistId());
 
+type Toast = NonNullable<ReturnType<typeof usePlayerStore.getState>['toast']>;
+
 /** The last notice shown here, and the profile it is about. */
-let notice: { toast: unknown; playlistId: number | null } | null = null;
+let notice: { toast: Toast; playlistId: number | null } | null = null;
 
 /** Every notice here goes through this: one about another profile than the one on screen is dropped. */
 function notify(playlistId: number | null, message: string, action?: ToastAction) {
   if (playlistId !== currentPlaylistId()) return;
   usePlayerStore.getState().showToast(message, action);
-  notice = { toast: usePlayerStore.getState().toast, playlistId };
+  const { toast } = usePlayerStore.getState();
+  notice = toast && { toast, playlistId };
+}
+
+/** The last notice, while it is still the toast on screen. */
+function showingNotice() {
+  return notice && notice.toast === usePlayerStore.getState().toast ? notice : null;
 }
 
 /** Takes down a notice about another profile than `playlistId`, if it is still showing. */
 function dropNoticeOfOthers(playlistId: number | null) {
-  const { toast, dismissToast } = usePlayerStore.getState();
-  if (toast && toast === notice?.toast && notice.playlistId !== playlistId) dismissToast();
+  const showing = showingNotice();
+  if (showing && showing.playlistId !== playlistId) usePlayerStore.getState().dismissToast();
 }
 
 function failed(playlistId: number | null, err: unknown) {
@@ -113,6 +121,8 @@ function savedTitle(item: SavedTitle): SavedTitle {
   };
 }
 
+const UNDO = 'Undo';
+
 /** Undo of a removal. */
 async function restore(title: SavedTitle, unmark?: () => Promise<void>): Promise<void> {
   try {
@@ -135,17 +145,20 @@ async function takenOff(title: SavedTitle, message: string, unmark?: () => Promi
     useWatchLaterStore.setState(withItems(items.filter((i) => i.id !== title.id)));
   }
   notify(title.playlist_id, message, {
-    label: 'Undo',
+    label: UNDO,
     run: () => void restore(title, unmark),
   });
   await reloadWatchLater();
 }
 
-/** Titles that were waited for and that the library has now. */
+/**
+ * Titles that were waited for and that the library has now. Never in place of
+ * an Undo, which could not be had back; "New" in the list tells of them too.
+ */
 function announceArrivals(playlistId: number, before: WatchLaterItem[], items: WatchLaterItem[]) {
   const waited = new Set(before.filter((i) => i.state === 'waiting').map((i) => i.id));
   const arrived = items.filter((i) => i.state === 'new' && waited.has(i.id));
-  if (arrived.length === 0) return;
+  if (arrived.length === 0 || showingNotice()?.toast.action?.label === UNDO) return;
   const others = arrived.length > 1 ? ` and ${arrived.length - 1} more` : '';
   notify(playlistId, `Now in your library: ${arrived[0].title}${others}`, {
     label: 'Show',
