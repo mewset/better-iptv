@@ -1,6 +1,6 @@
 //! Which library rows are a title saved for later, or one found on TMDB.
 
-use crate::db::models::{LibraryChannel, TmdbKey};
+use crate::db::models::{LibraryChannel, TmdbKey, TmdbRow};
 use crate::db::watch_later::SavedTitle;
 use crate::tmdb_domain::{fold, normalize_title, pick_match, years_close, Candidate, Normalized};
 use std::collections::{HashMap, HashSet};
@@ -27,20 +27,49 @@ pub fn is_title(t: &SavedTitle, row: &TmdbKey, ids: &HashMap<TmdbKey, i64>) -> b
     }
 }
 
+/// Takes a title saved from the library to the film `row`, the TMDB match of
+/// its library row, says it is, name and artwork included. A title that is
+/// there already, or has no match to follow, stays as it is. Returns whether
+/// its fields are that film's: a match without a title says nothing but the id.
+pub fn follow_match(t: &mut SavedTitle, row: Option<&TmdbRow>) -> bool {
+    let Some(row) = row.filter(|r| r.tmdb_id.is_some() && r.tmdb_id != t.tmdb_id) else {
+        return true;
+    };
+    let was_another_film = t.tmdb_id.is_some();
+    t.tmdb_id = row.tmdb_id;
+    t.alt_titles.clear();
+    let Some(title) = &row.title else {
+        return false;
+    };
+    if was_another_film {
+        t.original_title = None;
+        t.year = None;
+        t.poster_path = None;
+    }
+    t.title = title.clone();
+    t.original_title = row.original_title.clone().or(t.original_title.take());
+    t.year = row.release_year.or(t.year);
+    t.poster_path = row.poster_path.clone().or(t.poster_path.take());
+    true
+}
+
 /// The list, newest first as `db::watch_later::list` gives it, with every
-/// title under the id it stands for now. Two saves that proved to be one title
+/// title as the film it stands for now. `matches` holds the TMDB rows of the
+/// library titles it was saved from. Two saves that proved to be one title
 /// become the older one, which takes over the library row and the 4K choice of
 /// a newer one saved from the library. It keeps the state furthest along, so
 /// that a merge never announces an arrival.
-pub fn settled(titles: Vec<SavedTitle>, ids: &HashMap<TmdbKey, i64>) -> Vec<SavedTitle> {
-    let mut out: Vec<SavedTitle> = Vec::with_capacity(titles.len());
+pub fn settled(titles: Vec<SavedTitle>, matches: &HashMap<TmdbKey, TmdbRow>) -> Vec<SavedTitle> {
+    // Each with what `follow_match` returned
+    let mut out: Vec<(SavedTitle, bool)> = Vec::with_capacity(titles.len());
     for mut t in titles.into_iter().rev() {
-        t.tmdb_id = target_id(&t, ids);
-        let older = out.iter_mut().find(|o| {
+        let row = t.lib_key.as_ref().and_then(|key| matches.get(key));
+        let is_described = follow_match(&mut t, row);
+        let older = out.iter_mut().find(|(o, _)| {
             t.tmdb_id.is_some() && o.tmdb_id == t.tmdb_id && o.content_type == t.content_type
         });
-        let Some(older) = older else {
-            out.push(t);
+        let Some((older, older_is_described)) = older else {
+            out.push((t, is_described));
             continue;
         };
         if t.lib_key.is_some() {
@@ -48,9 +77,16 @@ pub fn settled(titles: Vec<SavedTitle>, ids: &HashMap<TmdbKey, i64>) -> Vec<Save
             older.four_k = t.four_k;
         }
         older.state = older.state.max(t.state);
+        if is_described && !*older_is_described {
+            older.title = t.title;
+            older.original_title = t.original_title;
+            older.year = t.year;
+            older.poster_path = t.poster_path;
+            older.alt_titles = t.alt_titles;
+            *older_is_described = true;
+        }
     }
-    out.reverse();
-    out
+    out.into_iter().rev().map(|(t, _)| t).collect()
 }
 
 /// The library rows of each settled title, by its `id`, in the rows' order; a
@@ -168,6 +204,7 @@ pub fn assign_hits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::test_helpers::tmdb_row;
     use crate::db::watch_later::SavedState;
     use std::sync::Arc;
 
@@ -258,6 +295,15 @@ mod tests {
                 key: Arc::new(key(title, *year)),
             })
             .collect()
+    }
+
+    /// The match of one library row; `title` as TMDB has it, if stored.
+    fn matched(key: &TmdbKey, id: i64, title: Option<&str>) -> HashMap<TmdbKey, TmdbRow> {
+        let row = TmdbRow {
+            title: title.map(String::from),
+            ..tmdb_row(key, Some(id), "2026-12-28T10:00:00Z")
+        };
+        HashMap::from([(key.clone(), row)])
     }
 
     fn hit(id: i64, title: &str, year: i32) -> Candidate {
@@ -418,9 +464,9 @@ mod tests {
             ..saved(None, Some(key("heat", 0)))
         };
         let from_tmdb = saved(Some(1), None);
-        let ids = HashMap::from([(key("heat", 0), 1)]);
+        let matches = matched(&key("heat", 0), 1, Some("Heat"));
         // Newest first, as `list` answers
-        let merged = settled(vec![from_library, from_tmdb.clone()], &ids);
+        let merged = settled(vec![from_library, from_tmdb.clone()], &matches);
         assert_eq!(
             merged,
             [SavedTitle {
@@ -443,14 +489,16 @@ mod tests {
             id: 2,
             ..saved(Some(3), None)
         };
-        let ids = HashMap::from([(key("heat", 0), 3)]);
-        let merged = settled(vec![newer, older.clone()], &ids);
+        let matches = matched(&key("heat", 0), 3, Some("Heat"));
+        let merged = settled(vec![newer, older.clone()], &matches);
         assert_eq!(
             merged,
             [SavedTitle {
                 tmdb_id: Some(3),
+                year: None,
                 ..older
-            }]
+            }],
+            "the year was the other film's, and the match has none"
         );
     }
 
@@ -460,5 +508,54 @@ mod tests {
         other.id = 2;
         let titles = vec![other, saved(None, Some(key("heat", 0)))];
         assert_eq!(settled(titles.clone(), &HashMap::new()), titles);
+    }
+
+    #[test]
+    fn a_match_without_a_title_moves_only_the_id() {
+        let k = key("heat", 0);
+        let t = SavedTitle {
+            alt_titles: vec!["Hetta".to_string()],
+            ..saved(Some(1), Some(k.clone()))
+        };
+        assert_eq!(
+            settled(vec![t.clone()], &matched(&k, 2, None)),
+            [SavedTitle {
+                tmdb_id: Some(2),
+                alt_titles: Vec::new(),
+                ..t
+            }]
+        );
+    }
+
+    #[test]
+    fn a_merge_ends_up_with_the_right_films_fields() {
+        let k = key("heat", 0);
+        let wrong = saved(Some(1), Some(k.clone()));
+        let right = SavedTitle {
+            id: 2,
+            title: "Ronin".to_string(),
+            original_title: Some("Ronin".to_string()),
+            year: Some(1998),
+            poster_path: Some("/ronin.jpg".to_string()),
+            alt_titles: vec!["Ronin".to_string()],
+            ..saved(Some(2), None)
+        };
+        // The corrected match has no title yet, so the other save knows more
+        let merged = settled(vec![right.clone(), wrong], &matched(&k, 2, None));
+        assert_eq!(
+            merged,
+            [SavedTitle {
+                id: 1,
+                lib_key: Some(k),
+                ..right
+            }]
+        );
+    }
+
+    #[test]
+    fn a_title_saved_from_tmdb_is_never_touched() {
+        let t = saved(Some(1), None);
+        let matches = matched(&key("heat", 1995), 2, Some("Another film"));
+        assert_eq!(settled(vec![t.clone()], &matches), [t]);
     }
 }

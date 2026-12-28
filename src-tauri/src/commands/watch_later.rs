@@ -17,7 +17,7 @@ use crate::tmdb::types::SearchHit;
 use crate::tmdb::watch_later_match::schedule_watch_later_match;
 use crate::tmdb::{Kind, TmdbClient, TmdbError};
 use crate::tmdb_domain::{image_url, ImageSize};
-use crate::watch_later_domain::{assign_hits, channel_ids, is_title, settled, target_id};
+use crate::watch_later_domain::{assign_hits, channel_ids, follow_match, is_title};
 use chrono::{Datelike, SecondsFormat, Utc};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -109,16 +109,15 @@ pub fn watch_later_items(
     keys: &TitleKeys,
     playlist_id: i64,
 ) -> Result<Vec<WatchLaterItem>, AppError> {
-    let stored = watch_later::list(conn, playlist_id)?;
+    let (stored, mut titles) = watch_later::list_settled(conn, playlist_id)?;
     if stored.is_empty() {
         return Ok(Vec::new());
     }
     let (rows, ids) = library_of(conn, keys, playlist_id, &stored)?;
-    let mut titles = settled(stored.clone(), &ids);
     let mut channels = channel_ids(&titles, &rows, &ids);
     if titles != stored || !arrived(&titles, &channels).is_empty() {
         let tx = write_transaction(conn)?;
-        titles = watch_later::settle(&tx, playlist_id, &ids)?;
+        titles = watch_later::settle(&tx, playlist_id)?;
         channels = channel_ids(&titles, &rows, &ids);
         let new = arrived(&titles, &channels);
         watch_later::mark_new(&tx, &new)?;
@@ -155,9 +154,9 @@ pub fn save_channel(
     };
     let known: Option<TmdbRow> = queries::get_tmdb_row(&tx, &key)?;
     let tmdb_id = known.as_ref().and_then(|row| row.tmdb_id);
-    let mut ids = watch_later::saved_ids(&tx, channel.playlist_id)?;
-    ids.extend(tmdb_id.map(|id| (key.clone(), id)));
-    let titles = watch_later::settle(&tx, channel.playlist_id, &ids)?;
+    let titles = watch_later::settle(&tx, channel.playlist_id)?;
+    // The titles are settled, so this row's match is the only one that counts
+    let ids: HashMap<TmdbKey, i64> = tmdb_id.map(|id| (key.clone(), id)).into_iter().collect();
     if let Some(saved) = titles.iter().find(|t| is_title(t, &key, &ids)) {
         watch_later::set_four_k(&tx, saved.id, four_k)?;
     } else {
@@ -199,8 +198,7 @@ pub fn save_title(
         ));
     }
     let tx = write_transaction(conn)?;
-    let ids = watch_later::saved_ids(&tx, playlist_id)?;
-    let titles = watch_later::settle(&tx, playlist_id, &ids)?;
+    let titles = watch_later::settle(&tx, playlist_id)?;
     let is_new = !titles
         .iter()
         .any(|t| t.content_type == hit.content_type && t.tmdb_id == Some(hit.tmdb_id));
@@ -230,14 +228,12 @@ pub fn save_title(
 /// nothing when it is back already.
 pub fn restore(conn: &Connection, mut saved: SavedTitle) -> Result<(), AppError> {
     let tx = write_transaction(conn)?;
-    let mut ids = watch_later::saved_ids(&tx, saved.playlist_id)?;
     if let Some(key) = &saved.lib_key {
-        let id = queries::get_tmdb_row(&tx, key)?.and_then(|row| row.tmdb_id);
-        ids.extend(id.map(|id| (key.clone(), id)));
+        let row = queries::get_tmdb_row(&tx, key)?;
+        follow_match(&mut saved, row.as_ref());
     }
-    saved.tmdb_id = target_id(&saved, &ids);
     saved.state = SavedState::Seen;
-    let titles = watch_later::settle(&tx, saved.playlist_id, &ids)?;
+    let titles = watch_later::settle(&tx, saved.playlist_id)?;
     let is_back = titles.iter().any(|t| {
         t.content_type == saved.content_type
             && ((t.tmdb_id.is_some() && t.tmdb_id == saved.tmdb_id)
@@ -444,7 +440,7 @@ mod tests {
     use super::*;
     use crate::db::models::Channel;
     use crate::db::mutations::{create_channel, set_tmdb_manual, upsert_tmdb_search};
-    use crate::db::test_helpers::{create_test_playlist, setup_test_db};
+    use crate::db::test_helpers::{create_test_playlist, setup_test_db, tmdb_row};
     use crate::db::watch_later::SavedState;
 
     const NOW: &str = "2026-12-28T10:00:00.000Z";
@@ -500,6 +496,44 @@ mod tests {
                 .unwrap();
             let (key, _, _) = cache_key_for(&channel).unwrap();
             set_tmdb_manual(&self.conn, &key, Some(tmdb_id), NOW).unwrap();
+        }
+
+        /// `correct`, once the film's details are stored too.
+        fn match_to(&self, channel_id: i64, tmdb_id: i64, film: &str, year: Option<i32>) {
+            let channel = queries::get_channel_by_id(&self.conn, channel_id)
+                .unwrap()
+                .unwrap();
+            let (key, _, _) = cache_key_for(&channel).unwrap();
+            let row = TmdbRow {
+                title: Some(film.into()),
+                original_title: Some(format!("{film} (original)")),
+                release_year: year,
+                poster_path: Some(format!("/{tmdb_id}.jpg")),
+                ..tmdb_row(&key, Some(tmdb_id), NOW)
+            };
+            upsert_tmdb_search(&self.conn, &row).unwrap();
+        }
+
+        /// Checks the only item, as answered and as read again.
+        fn assert_item_is(&self, tmdb_id: i64, film: &str, year: Option<i32>) {
+            let item = self.item();
+            assert_eq!(item.saved.tmdb_id, Some(tmdb_id));
+            assert_eq!(item.saved.title, film);
+            assert_eq!(
+                item.saved.original_title,
+                Some(format!("{film} (original)"))
+            );
+            assert_eq!(item.saved.year, year);
+            assert_eq!(item.saved.poster_path, Some(format!("/{tmdb_id}.jpg")));
+            assert!(item
+                .poster_url
+                .unwrap()
+                .ends_with(&format!("/{tmdb_id}.jpg")));
+            assert!(item.saved.alt_titles.is_empty());
+            assert_eq!(
+                watch_later::list(&self.conn, self.playlist_id).unwrap(),
+                [item.saved]
+            );
         }
 
         fn save_title(&self, tmdb_id: i64, title: &str) -> bool {
@@ -617,24 +651,11 @@ mod tests {
         upsert_tmdb_search(
             &db.conn,
             &TmdbRow {
-                key: key.clone(),
-                tmdb_id: Some(949),
-                manual: false,
                 title: Some("Heat".into()),
                 original_title: Some("Heat".into()),
                 release_year: Some(1995),
-                rating: None,
-                vote_count: None,
                 poster_path: Some("/heat.jpg".into()),
-                backdrop_path: None,
-                overview: None,
-                genre_ids: None,
-                runtime_minutes: None,
-                genres: None,
-                cast_json: None,
-                trailer_youtube_key: None,
-                searched_at: NOW.into(),
-                details_fetched_at: None,
+                ..tmdb_row(&key, Some(949), NOW)
             },
         )
         .unwrap();
@@ -801,5 +822,46 @@ mod tests {
         assert_eq!(json["tmdb_id"], 949);
         assert_eq!(json["state"], "waiting");
         assert_eq!(json["channel_ids"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_corrected_title_becomes_the_right_film() {
+        let db = Db::new();
+        let row = db.channel("Heat", "vod");
+        db.match_to(row, 1, "The wrong Heat", Some(1986));
+        save_channel(&db.conn, row, true, NOW).unwrap();
+        let id = db.item().saved.id;
+        watch_later::set_alt_titles(&db.conn, id, 1, &["Fel hetta".into()]).unwrap();
+
+        // The right film has no year on TMDB: the wrong one's must not stay
+        db.match_to(row, 2, "Heat", None);
+        db.assert_item_is(2, "Heat", None);
+        let item = db.item();
+        assert_eq!((item.saved.id, item.saved.four_k), (id, true));
+        assert_eq!(item.saved.added_at, NOW);
+    }
+
+    #[test]
+    fn an_unmatched_save_becomes_the_film_once_it_is_matched() {
+        let db = Db::new();
+        let row = db.channel("SE| Hetta (1995)", "vod");
+        save_channel(&db.conn, row, false, NOW).unwrap();
+        // The year in the name was this film's all along
+        db.match_to(row, 949, "Heat", None);
+        db.assert_item_is(949, "Heat", Some(1995));
+    }
+
+    #[test]
+    fn a_title_corrected_while_it_was_off_the_list_comes_back_as_the_right_film() {
+        let db = Db::new();
+        let row = db.channel("Heat", "vod");
+        db.match_to(row, 1, "The wrong Heat", Some(1986));
+        save_channel(&db.conn, row, false, NOW).unwrap();
+        let removed = watch_later::delete(&db.conn, db.item().saved.id)
+            .unwrap()
+            .unwrap();
+        db.match_to(row, 2, "Heat", Some(1995));
+        restore(&db.conn, removed).unwrap();
+        db.assert_item_is(2, "Heat", Some(1995));
     }
 }

@@ -17,7 +17,7 @@ use crate::tmdb::keys::{handle_unauthorized, read_key_settings, resolve_key};
 use crate::tmdb::session::TmdbSession;
 use crate::tmdb::title_keys::TitleKeys;
 use crate::tmdb::{Kind, TmdbClient, TmdbError};
-use crate::watch_later_domain::{channel_ids, rows_named_as, rows_to_search, settled};
+use crate::watch_later_domain::{channel_ids, rows_named_as, rows_to_search};
 use chrono::{DateTime, Datelike, Utc};
 use log::{debug, warn};
 use r2d2::Pool;
@@ -103,12 +103,11 @@ fn missing_titles(
     keys: &TitleKeys,
     playlist_id: i64,
 ) -> Result<Option<Missing>, AppError> {
-    let stored = watch_later::list(conn, playlist_id)?;
-    if stored.is_empty() || !read_key_settings(conn)?.enabled {
+    let (_, mut titles) = watch_later::list_settled(conn, playlist_id)?;
+    if titles.is_empty() || !read_key_settings(conn)?.enabled {
         return Ok(None);
     }
-    let (rows, ids) = library_of(conn, keys, playlist_id, &stored)?;
-    let mut titles = settled(stored, &ids);
+    let (rows, ids) = library_of(conn, keys, playlist_id, &titles)?;
     let channels = channel_ids(&titles, &rows, &ids);
     titles.retain(|t| t.tmdb_id.is_some() && !channels.contains_key(&t.id));
     Ok((!titles.is_empty()).then_some(Missing { titles, rows, ids }))
@@ -150,7 +149,7 @@ async fn fetch_translations(
         t.alt_titles = names.clone();
         let id = t.id;
         with_db(pool, move |conn| {
-            Ok(watch_later::set_alt_titles(conn, id, &names)?)
+            Ok(watch_later::set_alt_titles(conn, id, tmdb_id, &names)?)
         })
         .await?;
     }
@@ -241,7 +240,7 @@ mod tests {
     use crate::db::models::Channel;
     use crate::db::mutations::{create_channel, set_setting, set_tmdb_manual, upsert_tmdb_search};
     use crate::db::schema::init_schema;
-    use crate::db::test_helpers::create_test_playlist;
+    use crate::db::test_helpers::{create_test_playlist, tmdb_row};
     use crate::db::watch_later::SavedState;
     use crate::tmdb::keys::TMDB_ENABLED_KEY;
     use std::cell::RefCell;
@@ -301,29 +300,6 @@ mod tests {
         watch_later::insert(&pool.get().unwrap(), &t).unwrap();
     }
 
-    fn row(key: &TmdbKey, tmdb_id: Option<i64>, searched_at: String) -> TmdbRow {
-        TmdbRow {
-            key: key.clone(),
-            tmdb_id,
-            manual: false,
-            title: None,
-            original_title: None,
-            release_year: None,
-            rating: None,
-            vote_count: None,
-            poster_path: None,
-            backdrop_path: None,
-            overview: None,
-            genre_ids: None,
-            runtime_minutes: None,
-            genres: None,
-            cast_json: None,
-            trailer_youtube_key: None,
-            searched_at,
-            details_fetched_at: None,
-        }
-    }
-
     fn key(title: &str) -> TmdbKey {
         TmdbKey {
             title: title.into(),
@@ -353,7 +329,7 @@ mod tests {
                 if !answered {
                     return Ok(None);
                 }
-                let miss = row(&job.key, None, Utc::now().to_rfc3339());
+                let miss = tmdb_row(&job.key, None, &Utc::now().to_rfc3339());
                 let conn = pool.get()?;
                 upsert_tmdb_search(&conn, &miss)?;
                 Ok(Some(miss))
@@ -434,14 +410,14 @@ mod tests {
             "never searched"
         );
 
-        upsert_tmdb_search(&conn, &row(&heat, None, ago(2))).unwrap();
+        upsert_tmdb_search(&conn, &tmdb_row(&heat, None, &ago(2))).unwrap();
         assert!(needs_search(&conn, &heat, &ago(1)).unwrap());
         assert!(!needs_search(&conn, &heat, &ago(3)).unwrap());
 
-        upsert_tmdb_search(&conn, &row(&heat, None, ago(8))).unwrap();
+        upsert_tmdb_search(&conn, &tmdb_row(&heat, None, &ago(8))).unwrap();
         assert!(needs_search(&conn, &heat, &ago(9)).unwrap(), "stale");
 
-        upsert_tmdb_search(&conn, &row(&heat, Some(1), ago(2))).unwrap();
+        upsert_tmdb_search(&conn, &tmdb_row(&heat, Some(1), &ago(2))).unwrap();
         assert!(!needs_search(&conn, &heat, &ago(1)).unwrap(), "matched");
         set_tmdb_manual(&conn, &heat, None, &ago(2)).unwrap();
         assert!(!needs_search(&conn, &heat, &ago(1)).unwrap(), "manual");
