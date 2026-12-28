@@ -61,19 +61,18 @@ export function useTmdbTitleSearch(
 
   const key = keyOf(typed);
   const answered = key !== null && answers.has(key);
-  /** The question TMDB is thinking about, unless another took its place. */
-  const askedKey = useRef<string | null>(null);
+  // The questions TMDB has not answered yet. None is asked twice, and each
+  // answer is kept under its own question, whatever was typed since
+  const pending = useRef(new Set<string>());
   useEffect(() => {
-    if (askedKey.current !== key) askedKey.current = null;
-    if (key === null || playlistId === null) return;
-    if (answered || key === askedKey.current) return;
+    const asking = pending.current;
+    if (key === null || playlistId === null || answered || asking.has(key)) return;
     const settle = (answer: TitleAnswer) => {
-      if (askedKey.current !== key) return;
-      askedKey.current = null;
+      asking.delete(key);
       setAnswers((all) => new Map(all).set(key, answer));
     };
     const timer = setTimeout(() => {
-      askedKey.current = key;
+      asking.add(key);
       searchTmdbTitles(playlistId, text)
         .then(({ enabled, movies, series }) =>
           settle({ status: enabled ? 'ok' : 'off', movies, series })

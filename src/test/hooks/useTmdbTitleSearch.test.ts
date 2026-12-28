@@ -204,4 +204,73 @@ describe('useTmdbTitleSearch', () => {
     await wait(500);
     expect(asked()).toHaveLength(2);
   });
+
+  /** TMDB answers when told to; `requests` in the order they were sent. */
+  const answerByHand = () => {
+    const requests: Array<{
+      query: string;
+      resolve: (value: TitleSearch) => void;
+      reject: (reason: Error) => void;
+    }> = [];
+    mockedInvoke.mockImplementation(
+      (_cmd, args) =>
+        new Promise((resolve, reject) =>
+          requests.push({ query: (args as { query: string }).query, resolve, reject })
+        )
+    );
+    return requests;
+  };
+
+  it.each([
+    ['before', [0, 1]],
+    ['after', [1, 0]],
+  ])('asks once for a query left and typed again, answered %s the other', async (_, order) => {
+    const requests = answerByHand();
+    const { result, rerender } = search('alien');
+    await wait(500);
+    rerender({ q: 'aliens', id: 1 });
+    await wait(500);
+    rerender({ q: 'alien', id: 1 });
+    await wait(1000);
+    expect(requests.map((r) => r.query)).toEqual(['alien', 'aliens']);
+    expect(result.current.status).toBe('loading');
+    for (const i of order) {
+      await act(async () => requests[i].resolve(found(requests[i].query)));
+    }
+    expect(result.current.movies[0].title).toBe('alien');
+    rerender({ q: 'aliens', id: 1 });
+    expect(result.current.movies[0].title).toBe('aliens');
+    await wait(1000);
+    expect(requests).toHaveLength(2);
+  });
+
+  it('asks again on retry for a query that was left and failed meanwhile', async () => {
+    const requests = answerByHand();
+    const { result, rerender } = search('alien');
+    await wait(500);
+    rerender({ q: 'aliens', id: 1 });
+    await act(async () => requests[0].reject(new Error('no answer')));
+    expect(result.current.status).toBe('loading');
+    rerender({ q: 'alien', id: 1 });
+    expect(result.current.status).toBe('error');
+    act(() => result.current.retry());
+    await wait(500);
+    expect(requests.map((r) => r.query)).toEqual(['alien', 'alien']);
+    await act(async () => requests[1].resolve(found('alien')));
+    expect(result.current.movies[0].title).toBe('alien');
+  });
+
+  it('never shows the answer of a search that is over', async () => {
+    const requests = answerByHand();
+    const { result, rerender } = search('alien');
+    await wait(500);
+    rerender({ q: '', id: 1 });
+    rerender({ q: 'alien', id: 1 });
+    await act(async () => requests[0].resolve(found('of the first search')));
+    expect(result.current).toMatchObject({ status: 'loading', movies: [] });
+    await wait(500);
+    expect(requests).toHaveLength(2);
+    await act(async () => requests[1].resolve(found('of the second')));
+    expect(result.current.movies[0].title).toBe('of the second');
+  });
 });
