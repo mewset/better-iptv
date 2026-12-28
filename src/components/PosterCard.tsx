@@ -5,7 +5,7 @@ import type { Channel } from '../types';
 import { isFourK } from '../lib/fourK';
 import { ColorBars } from './ColorBars';
 import { metaLine, votesText } from '../lib/tmdb';
-import type { TmdbCard } from '../lib/tauri';
+import type { TmdbCard, WatchLaterItem } from '../lib/tauri';
 import { useProgressStore } from '../stores/progress-store';
 import { progressFraction, progressKey } from '../lib/watchProgress';
 
@@ -29,6 +29,12 @@ interface PosterCardProps {
   savedForLater?: boolean;
   /** Callback when the bookmark is toggled; without it the card has none */
   onToggleWatchLater?: (channel: Channel) => void;
+  /**
+   * The saved title this card stands for, instead of a library row: the card
+   * has its name, and the bookmark removes it through `onRemoveSaved`.
+   */
+  saved?: WatchLaterItem;
+  onRemoveSaved?: (item: WatchLaterItem) => void;
   /** The title, written under the poster instead of in the hover overlay. */
   title?: string;
   /** Marks a title that arrived in the library since the list was last left. */
@@ -63,6 +69,8 @@ export const PosterCard = memo(function PosterCard({
   votes,
   savedForLater = false,
   onToggleWatchLater,
+  saved,
+  onRemoveSaved,
   title,
   isNew = false,
   savedMark = false,
@@ -75,7 +83,8 @@ export const PosterCard = memo(function PosterCard({
   const { src: logoSrc, onError: onLogoError } = useChannelLogo(channel);
   const [fit, setFit] = useState<'cover' | 'contain'>('cover');
   const isSeries = channel.content_type === 'series';
-  const name = title ?? channel.name;
+  const name = title ?? saved?.title ?? channel.name;
+  const bookmarked = saved !== undefined || savedForLater;
   // The provider's own 4K mark, in the name or the category (`isFourK`)
   const fourK = isFourK(channel);
   // How far through: a film's own progress, a series' episode left part-way
@@ -250,19 +259,20 @@ export const PosterCard = memo(function PosterCard({
                   <Star className={overlayIcon(channel.is_favorite)} aria-hidden="true" />
                 </button>
               )}
-              {onToggleWatchLater && (
+              {(saved ? onRemoveSaved : onToggleWatchLater) && (
                 <button
                   type="button"
                   aria-label={
-                    savedForLater ? `Remove ${name} from Watch later` : `Add ${name} to Watch later`
+                    bookmarked ? `Remove ${name} from Watch later` : `Add ${name} to Watch later`
                   }
                   onClick={(e) => {
                     e.stopPropagation();
-                    onToggleWatchLater(channel);
+                    if (saved) onRemoveSaved?.(saved);
+                    else onToggleWatchLater?.(channel);
                   }}
                   className={OVERLAY_BUTTON}
                 >
-                  <Bookmark className={overlayIcon(savedForLater)} aria-hidden="true" />
+                  <Bookmark className={overlayIcon(bookmarked)} aria-hidden="true" />
                 </button>
               )}
             </div>

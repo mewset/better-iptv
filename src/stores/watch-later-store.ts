@@ -44,8 +44,6 @@ interface WatchLaterState {
    * here it never rejects; the toast says when it failed.
    */
   toggleChannel: (channel: Channel) => Promise<void>;
-  /** The bookmark on the card of a saved title: removes it, whichever version the card opens. */
-  removeChannel: (channel: Channel) => Promise<void>;
   /** Saves a TMDB title the library does not have. */
   saveTitle: (title: SaveTitle) => Promise<void>;
   remove: (item: WatchLaterItem) => Promise<void>;
@@ -267,13 +265,6 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
       return;
     }
     await reloadWatchLater();
-  },
-
-  removeChannel: async (channel) => {
-    const now = await savedNow(channel);
-    if (now?.saved) await get().remove(now.saved);
-    // The card stood for another title: the list is what is out of date
-    else if (now) await reloadWatchLater();
   },
 
   saveTitle: async (saving) => {

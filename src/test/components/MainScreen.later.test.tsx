@@ -52,6 +52,8 @@ const library = [
 
 /** What the backend has saved; the commands below change it. */
 let list: WatchLaterItem[] = [];
+/** What was removed from it, for Undo. */
+let takenOff: WatchLaterItem[] = [];
 let homeOpen = false;
 /** Commands that fail. */
 let failing = new Set<string>();
@@ -71,8 +73,14 @@ function setupInvoke() {
       case 'get_local_series_info':
         return { info: { name: 'Dark' }, seasons: [], episodes: {} };
       case 'remove_from_watch_later':
+        takenOff.push(...list.filter((i) => i.id === (args as { id: number }).id));
         list = list.filter((i) => i.id !== (args as { id: number }).id);
         return null;
+      case 'restore_to_watch_later': {
+        const { id } = (args as { saved: { id: number } }).saved;
+        list = [...takenOff.filter((i) => i.id === id), ...list];
+        return null;
+      }
       case 'save_title_for_later': {
         // As the backend does: a new row, at the top
         const { hit } = args as { hit: { title: string; tmdb_id: number } };
@@ -137,6 +145,7 @@ describe('MainScreen: Watch later', () => {
     globalThis.Element.prototype.scrollIntoView = vi.fn();
     homeOpen = false;
     failing = new Set();
+    takenOff = [];
     list = [
       savedItem(1, 'Arrival', { channel_ids: [10, 11] }),
       savedItem(2, 'Heat', { state: 'new' }),
@@ -653,6 +662,57 @@ describe('MainScreen: Watch later', () => {
     expect(await ready()).toHaveFocus();
     expect(screen.getByText('Removed Heat from Watch later')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+  });
+
+  describe('the card of a saved title whose id went to another saved title', () => {
+    const removals = () => calls('remove_from_watch_later').map(([, args]) => args);
+    /** Both are saved, and a refresh swaps their ids: the list is not read again yet. */
+    const swapIds = async () => {
+      failing.add('get_watch_later');
+      await act(async () => {
+        usePlayerStore.getState().setChannels([channel(10, 'Moonfall'), channel(60, 'Arrival')]);
+        usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 }));
+        await useWatchLaterStore.getState().load(1);
+      });
+      failing.clear();
+      list = list.map((i) => ({ ...i, channel_ids: [i.title === 'Arrival' ? 60 : 10] }));
+    };
+    beforeEach(() => {
+      list = [
+        savedItem(1, 'Arrival', { channel_ids: [10] }),
+        savedItem(6, 'Moonfall', { channel_ids: [60] }),
+      ];
+      usePlayerStore.getState().setChannels([channel(10, 'Arrival'), channel(60, 'Moonfall')]);
+    });
+
+    it.each([
+      ['the page', 'later', false],
+      ['Home’s row', 'home', true],
+    ] as const)('removes the title it names, on %s', async (_, section, onHome) => {
+      homeOpen = onHome;
+      usePlayerStore.setState({ contentTypeFilter: section });
+      await renderSettled(<MainScreen />);
+      const cards = await screen.findByRole('region', { name: 'Watch later' });
+      await swapIds();
+      fireEvent.click(
+        within(cards).getByRole('button', { name: 'Remove Moonfall from Watch later' })
+      );
+      await settle();
+      expect(removals()).toEqual([{ id: 6 }]);
+      expect(list.map((i) => i.title)).toEqual(['Arrival']);
+      expect(screen.getByText('Removed Moonfall from Watch later')).toBeInTheDocument();
+      const bookmarks = () =>
+        within(cards)
+          .getAllByRole('button', { name: /^Remove .* from Watch later$/ })
+          .map((b) => b.getAttribute('aria-label'));
+      expect(bookmarks()).toEqual(['Remove Arrival from Watch later']);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await settle();
+      expect(bookmarks()).toHaveLength(2);
+      expect(bookmarks()).toContain('Remove Moonfall from Watch later');
+      expect(calls('save_channel_for_later')).toHaveLength(0);
+    });
   });
 
   it('keeps "New" through a title, Settings and a search, until the section is left', async () => {

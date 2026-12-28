@@ -666,8 +666,7 @@ export default function MainScreen() {
         ? readyTitles(laterItems, laterRows, (c) => !homeSafe(c))
             .filter((t) => !t.blocked)
             .slice(0, HOME_ROW_MAX)
-            .map((t) => t.channel)
-        : NO_CHANNELS,
+        : NO_READY,
     [homeOn, laterItems, laterRows, homeSafe]
   );
   // The page: a title whose every version is blocked is left out in hide
@@ -725,7 +724,12 @@ export default function MainScreen() {
         kind: 'live',
         items: live,
       },
-      { key: 'later', title: SECTION_TITLES.later, kind: 'poster', items: homeLater },
+      {
+        key: 'later',
+        title: SECTION_TITLES.later,
+        kind: 'poster',
+        items: homeLater.map((t) => t.channel),
+      },
       { key: 'favourites', title: 'Your favourites', kind: 'poster', items: titles },
       // The day's genre rows, grouped under one heading
       ...homeVisibleRows.map((row): HomeRailSpec => ({
@@ -1476,11 +1480,6 @@ export default function MainScreen() {
     laterScrollTop.current = 0;
   }, [contentTypeFilter, currentPlaylistId]);
 
-  // The bookmark on a card that stands for a saved title (the page, Home's
-  // row): it removes that title, whichever version of it the card opens. One
-  // handler for every card, so a poster renders only when its title changes.
-  const removeLaterTitle = useWatchLaterStore((s) => s.removeChannel);
-
   // TMDB's titles below the search results. The backend keeps the ids of
   // saved titles current, so a corrected match shows here too.
   const savedTmdbTitles = useMemo(
@@ -1734,15 +1733,18 @@ export default function MainScreen() {
           <HomeView
             hero={homeHero}
             rails={homeRails}
-            renderPoster={(channel, rail) => (
+            renderPoster={(channel, rail, index) => (
               <PosterCard
                 channel={channel}
                 onOpen={handleOpenTitle}
                 onPlay={handlePlayChannel}
                 tmdb={tmdbCards.get(channel.id) ?? homeRowCards.get(channel.id)}
                 onToggleFavorite={toggleChannelFavorite}
-                savedForLater={rail.key === 'later' || savedForLaterIds.has(channel.id)}
-                onToggleWatchLater={rail.key === 'later' ? removeLaterTitle : toggleWatchLater}
+                savedForLater={savedForLaterIds.has(channel.id)}
+                onToggleWatchLater={toggleWatchLater}
+                // Its row is of saved titles, whichever version a card opens
+                saved={rail.key === 'later' ? homeLater[index].item : undefined}
+                onRemoveSaved={removeFromLater}
                 // Home leaves blocked titles out altogether
                 isBlocked={false}
                 parentalVisibility={parentalVisibility}
@@ -1780,8 +1782,8 @@ export default function MainScreen() {
                   onPlay={handlePlayChannel}
                   tmdb={tmdbCards.get(channel.id)}
                   isNew={item.state === 'new'}
-                  savedForLater
-                  onToggleWatchLater={removeLaterTitle}
+                  saved={item}
+                  onRemoveSaved={removeFromLater}
                   isBlocked={blocked}
                   parentalVisibility={parentalVisibility}
                 />
