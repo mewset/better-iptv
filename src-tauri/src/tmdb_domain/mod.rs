@@ -216,7 +216,7 @@ pub struct Candidate {
 pub const MATCH_THRESHOLD: f64 = 0.85;
 
 /// Lower-case, letters/digits/spaces only, single-spaced.
-fn fold(s: &str) -> String {
+pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut last_space = true;
     for ch in s.to_lowercase().chars() {
@@ -258,7 +258,8 @@ pub fn similarity(a: &str, b: &str) -> f64 {
     1.0 - levenshtein(&fa, &fb) as f64 / longest as f64
 }
 
-fn years_close(a: i32, b: i32) -> bool {
+/// TMDB and a provider may put the same film a year apart.
+pub fn years_close(a: i32, b: i32) -> bool {
     (a - b).abs() <= 1
 }
 

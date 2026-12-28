@@ -161,7 +161,7 @@ pub async fn play_channel(
     if window == PlayerWindow::Main {
         progress::clear_session(&state);
         if channel.content_type == "vod" {
-            progress::begin_session(&state, channel_id, Vec::new());
+            progress::begin_session(&state, &channel, Vec::new());
         }
         *state.current_channel.write().await = Some(CurrentChannel::from_channel(&channel));
     }

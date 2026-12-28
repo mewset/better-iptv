@@ -59,6 +59,17 @@ export function heroMetaLine(card: TmdbCard | undefined, fallback: string): stri
   return parts.length > 0 ? parts.join(' · ') : fallback;
 }
 
+/** On a title's page: "2010 · Drama, Thriller · 138 min · ★ 8.2" from whatever is known. */
+export function detailMetaLine(d: TmdbDetails | null, fallbackYear?: string): string {
+  const parts = [
+    d?.year ? String(d.year) : (fallbackYear ?? null),
+    d && d.genres.length > 0 ? d.genres.slice(0, 3).join(', ') : null,
+    d?.runtime_minutes ? `${d.runtime_minutes} min` : null,
+    ratingText(d?.rating ?? null),
+  ].filter(Boolean);
+  return parts.join(' · ');
+}
+
 /** The grid card for a title whose details just arrived (manual re-match). */
 export function cardFromDetails(channelId: number, d: TmdbDetails): TmdbCard | null {
   if (!d.matched || d.tmdb_id == null) return null;

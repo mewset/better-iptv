@@ -8,7 +8,7 @@ interface HomeRailProps<T> {
   subtitle?: string;
   items: T[];
   itemKey: (item: T) => string | number;
-  renderItem: (item: T) => ReactNode;
+  renderItem: (item: T, index: number) => ReactNode;
   /** The width of one item, in px; the row fits as many as the window allows. */
   itemWidth: number;
 }
@@ -92,9 +92,9 @@ export function HomeRail<T>({
         onScroll={measure}
         className="flex gap-4 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {items.map((item) => (
+        {items.map((item, index) => (
           <div key={itemKey(item)} className="shrink-0" style={{ width: itemWidth }}>
-            {renderItem(item)}
+            {renderItem(item, index)}
           </div>
         ))}
       </div>

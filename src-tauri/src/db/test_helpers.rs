@@ -49,3 +49,27 @@ pub fn create_test_channel(conn: &Connection, playlist_id: i64, name: &str) -> i
     };
     mutations::create_channel(conn, &channel).unwrap()
 }
+
+/// A search result as the TMDB cache stores it, with nothing but the match
+pub fn tmdb_row(key: &TmdbKey, tmdb_id: Option<i64>, searched_at: &str) -> TmdbRow {
+    TmdbRow {
+        key: key.clone(),
+        tmdb_id,
+        manual: false,
+        title: None,
+        original_title: None,
+        release_year: None,
+        rating: None,
+        vote_count: None,
+        poster_path: None,
+        backdrop_path: None,
+        overview: None,
+        genre_ids: None,
+        runtime_minutes: None,
+        genres: None,
+        cast_json: None,
+        trailer_youtube_key: None,
+        searched_at: searched_at.to_string(),
+        details_fetched_at: None,
+    }
+}

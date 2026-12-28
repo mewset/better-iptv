@@ -17,6 +17,7 @@ mod tmdb;
 mod tmdb_domain;
 mod update_domain;
 mod utils;
+mod watch_later_domain;
 
 pub use error::{AppError, AppResult};
 
@@ -189,7 +190,7 @@ pub fn run() {
             }
 
             // Create and manage app state
-            let state = AppState::new(pool, db_path.clone(), epg_cache_dir);
+            let state = AppState::new(app.handle().clone(), pool, db_path.clone(), epg_cache_dir);
             let logo_pool = state.pool.clone();
             let logo_lock = state.logo_fallback_lock.clone();
             let epg_service =
@@ -219,11 +220,13 @@ pub fn run() {
             });
 
             // TMDB enrichment: one search per visible title, plus the opt-in
-            // library scan once the first channel load is out of the way.
+            // library scan and the search for waiting watch later titles once
+            // the first channel load is out of the way.
             tmdb::enrich::spawn_worker(app.handle().clone());
             let scan_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(tmdb::enrich::BACKGROUND_SCAN_START_DELAY).await;
+                tmdb::watch_later_match::schedule_watch_later_match(scan_handle.clone(), None);
                 tmdb::enrich::schedule_library_scan(scan_handle);
             });
 
@@ -320,6 +323,15 @@ pub fn run() {
             delete_tmdb_cache,
             get_home_rows,
             get_home_pick,
+            // Watch later
+            get_watch_later,
+            save_channel_for_later,
+            save_title_for_later,
+            remove_from_watch_later,
+            restore_to_watch_later,
+            mark_watch_later_seen,
+            search_tmdb_titles,
+            get_tmdb_title,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

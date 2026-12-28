@@ -10,6 +10,7 @@ pub mod series;
 pub mod settings;
 pub mod tmdb;
 pub mod update;
+pub mod watch_later;
 
 // Re-export all commands for lib.rs
 pub use channel::*;
@@ -22,6 +23,7 @@ pub use series::*;
 pub use settings::*;
 pub use tmdb::*;
 pub use update::*;
+pub use watch_later::*;
 
 use crate::error::AppError;
 use r2d2::Pool;

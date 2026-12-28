@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use tauri::AppHandle;
 use tokio::sync::RwLock;
 
 /// Lightweight struct for tracking current channel (avoids cloning full Channel)
@@ -30,6 +31,10 @@ impl CurrentChannel {
 /// Global application state shared across all Tauri commands
 #[derive(Clone)]
 pub struct AppState {
+    /// For events from work that runs without a command, such as the progress
+    /// recorder.
+    pub app: AppHandle,
+
     /// Database connection pool
     pub pool: Pool<SqliteConnectionManager>,
 
@@ -76,15 +81,21 @@ pub struct AppState {
     /// The film or episodes MPV plays, for watch progress (`playback::progress`);
     /// None for live TV or nothing.
     pub watching: Arc<Mutex<Option<crate::playback::progress::Session>>>,
+
+    /// Held while watch progress is recorded, from asking the player to
+    /// storing its answer, so that answers are stored in the order they came.
+    pub recording: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
     pub fn new(
+        app: AppHandle,
         pool: Pool<SqliteConnectionManager>,
         db_path: PathBuf,
         epg_cache_dir: PathBuf,
     ) -> Self {
         Self {
+            app,
             pool,
             current_channel: Arc::new(RwLock::new(None)),
             mpv_player: Arc::new(Mutex::new(crate::playback::mpv::MpvPlayer::new())),
@@ -97,6 +108,7 @@ impl AppState {
             epg_refreshing: Arc::new(Mutex::new(HashSet::new())),
             epg_pending_policy: Arc::new(Mutex::new(HashSet::new())),
             watching: Arc::new(Mutex::new(None)),
+            recording: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 }

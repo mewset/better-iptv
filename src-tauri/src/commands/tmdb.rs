@@ -16,6 +16,7 @@ use crate::tmdb::keys::{
 use crate::tmdb::session::BackgroundProgress;
 use crate::tmdb::title_keys::TitleKeys;
 use crate::tmdb::types::Details;
+use crate::tmdb::watch_later_match::schedule_watch_later_match;
 use crate::tmdb::{Kind, TmdbClient, TmdbError};
 use crate::tmdb_domain::{
     cached_trending, details_are_stale, genre_name, image_url, interleave_trending,
@@ -27,7 +28,7 @@ use log::debug;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 /// Upper bound on ids per `get_tmdb_cards` call; a visible page is far fewer.
 const MAX_CARD_BATCH: usize = 120;
@@ -139,7 +140,7 @@ pub fn attach_pick_channel(
 }
 
 /// The movies or series of a profile, each with its title's cache key.
-fn library_channels(
+pub(crate) fn library_channels(
     conn: &Connection,
     keys: &TitleKeys,
     playlist_id: i64,
@@ -715,9 +716,10 @@ fn title_rating(row: &TmdbRating) -> Option<TitleRating> {
     })
 }
 
-/// The `tmdb_enabled` setting. Off means every command answers as if no
-/// TMDB data existed, cached rows included.
-async fn feature_enabled(state: &State<'_, AppState>) -> Result<bool, AppError> {
+/// The `tmdb_enabled` setting. Off means that nothing is asked of TMDB and
+/// that none of its details are shown, cached ones included. The matches in
+/// the cache still tie the saved titles to their library rows.
+pub(crate) async fn feature_enabled(state: &State<'_, AppState>) -> Result<bool, AppError> {
     with_db(&state.pool, |conn| Ok(read_key_settings(conn)?.enabled)).await
 }
 
@@ -875,7 +877,12 @@ pub fn details_from_row(available: bool, row: &TmdbRow) -> TmdbDetails {
     }
 }
 
-fn row_with_details(key: &TmdbKey, manual: bool, d: &Details, searched_at: String) -> TmdbRow {
+pub(crate) fn row_with_details(
+    key: &TmdbKey,
+    manual: bool,
+    d: &Details,
+    searched_at: String,
+) -> TmdbRow {
     let cast: Vec<StoredCast> = d
         .cast
         .iter()
@@ -1186,9 +1193,14 @@ pub async fn set_tmdb_match(
 }
 
 #[tauri::command]
-pub async fn delete_tmdb_cache(state: State<'_, AppState>) -> Result<usize, AppError> {
+pub async fn delete_tmdb_cache(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, AppError> {
     let n = with_db(&state.pool, |conn| Ok(mutations::delete_tmdb_cache(conn)?)).await?;
     log::info!("TMDB cache cleared ({n} rows)");
+    // The matches were what tied saved titles to their library rows
+    schedule_watch_later_match(app, None);
     Ok(n)
 }
 

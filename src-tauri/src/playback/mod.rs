@@ -142,7 +142,7 @@ pub async fn status(player: SharedPlayer) -> Result<PlaybackStatus, AppError> {
 const ASK_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Clears a busy flag when the call it guards ends, also on a panic.
-pub(crate) struct ClearOnDrop(pub(crate) &'static AtomicBool);
+struct ClearOnDrop(&'static AtomicBool);
 
 impl Drop for ClearOnDrop {
     fn drop(&mut self) {

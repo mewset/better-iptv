@@ -14,6 +14,7 @@ import { errorText } from '../lib/errorText';
 import { beginPlaybackStart, endPlaybackStart } from '../lib/playGuard';
 import type { Channel, Playlist } from '../types';
 import { useProgressStore } from '../stores/progress-store';
+import { useWatchLaterStore } from '../stores/watch-later-store';
 import { progressKey, resumeSecs } from '../lib/watchProgress';
 import { useNowPlayingStore, type QueuedSeries } from '../stores/now-playing-store';
 
@@ -143,6 +144,11 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
     const interval = setInterval(() => void loadProgress(playlistId), 15_000);
     return () => clearInterval(interval);
   }, [isPlaying, playlistId, loadProgress]);
+
+  // Watch later needs no polling: the backend says when it changes
+  // (`startWatchLaterEvents`)
+  const loadWatchLater = useWatchLaterStore((s) => s.load);
+  useEffect(() => void loadWatchLater(playlistId), [playlistId, loadWatchLater]);
 
   // Play a channel
   const play = useCallback(

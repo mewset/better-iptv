@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
-import { getChannels, getPlaylistChannelCounts, reportDeadLogos } from '../../lib/tauri';
+import {
+  getChannels,
+  getPlaylistChannelCounts,
+  getTmdbTitle,
+  reportDeadLogos,
+  searchTmdbTitles,
+} from '../../lib/tauri';
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -72,5 +78,20 @@ describe('reportDeadLogos', () => {
       items: [{ channel_id: 12, url: 'http://a' }],
     });
     expect(result).toEqual({ 12: 'http://fb/12.png' });
+  });
+});
+
+describe('TMDB titles', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it('searchTmdbTitles and getTmdbTitle send camelCase arguments', async () => {
+    await searchTmdbTitles(1, 'shrek');
+    await getTmdbTitle('vod', 77);
+    expect(mockedInvoke.mock.calls).toEqual([
+      ['search_tmdb_titles', { playlistId: 1, query: 'shrek' }],
+      ['get_tmdb_title', { contentType: 'vod', tmdbId: 77 }],
+    ]);
   });
 });

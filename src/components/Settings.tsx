@@ -13,6 +13,7 @@ import { errorText } from '../lib/errorText';
 import { resetLogoFallbackSession } from '../lib/logoFallback';
 import { applyTheme } from '../lib/theme';
 import { reloadAfterPlaylistRefresh } from '../lib/afterPlaylistRefresh';
+import { reloadWatchLater } from '../stores/watch-later-store';
 import { cn } from '../lib/utils';
 import ProfileManager from './ProfileManager';
 import PinEntryModal from './modals/PinEntryModal';
@@ -558,6 +559,7 @@ export default function Settings({ onClose, initialTab = 'general', leaveRef }: 
         tmdbEnabled !== originalTmdbEnabled
       ) {
         clearTmdbCards();
+        void reloadWatchLater();
       }
 
       // Channel logos: a changed value drops the session's fallbacks and

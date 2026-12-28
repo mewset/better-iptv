@@ -65,6 +65,8 @@ pub struct TmdbSession {
     /// Held while one caller fetches the shared key, so a burst of jobs
     /// sends one GET and the rest read the stored key afterwards.
     shared_fetch_lock: tokio::sync::Mutex<()>,
+    /// Held for a whole run of `watch_later_match`.
+    watch_later_lock: tokio::sync::Mutex<()>,
     in_flight: Mutex<HashSet<String>>,
     queue_tx: UnboundedSender<EnrichJob>,
     queue_rx: Mutex<Option<UnboundedReceiver<EnrichJob>>>,
@@ -102,6 +104,7 @@ impl Default for TmdbSession {
             shared_fetch_failed_at: Mutex::new(None),
             progress_throttle: Mutex::new(ProgressThrottle::default()),
             shared_fetch_lock: tokio::sync::Mutex::new(()),
+            watch_later_lock: tokio::sync::Mutex::new(()),
             in_flight: Mutex::new(HashSet::new()),
             queue_tx: tx,
             queue_rx: Mutex::new(Some(rx)),
@@ -176,6 +179,12 @@ impl TmdbSession {
     /// the store.
     pub async fn lock_shared_fetch(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.shared_fetch_lock.lock().await
+    }
+
+    /// One search for missing watch later titles at a time, so that each sees
+    /// what the one before it stored.
+    pub async fn lock_watch_later(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.watch_later_lock.lock().await
     }
 
     /// Whether a failed shared-key fetch is still recent enough to skip.

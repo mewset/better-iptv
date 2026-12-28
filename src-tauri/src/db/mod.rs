@@ -8,6 +8,7 @@ pub mod schema;
 pub mod schema_v3_1;
 #[cfg(test)]
 pub mod test_helpers;
+pub mod watch_later;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 

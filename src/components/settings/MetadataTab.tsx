@@ -138,8 +138,9 @@ export default function MetadataTab({
             </span>
           </label>
           <p className="text-xs text-text-faint">
-            Titles of your movies and series are sent to TMDB to look them up. Nothing else leaves
-            the app.
+            Names and years of your movies and series, and what you search for outside Live TV and
+            the TV Guide, are sent to TMDB to look them up. Your login, your playlist and your
+            channel list are never sent.
           </p>
 
           <div>

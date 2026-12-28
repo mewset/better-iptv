@@ -4,9 +4,10 @@ import { invoke } from '@tauri-apps/api/core';
 import MainScreen from '../../components/MainScreen';
 import { usePlayerStore } from '../../stores/player-store';
 import { useEpgStore } from '../../stores/epg-store';
+import { resetPlaybackGuard } from '../../lib/playGuard';
 import type { Channel, Playlist } from '../../types';
 import { epgStatus } from '../epgFixtures';
-import { renderSettled } from '../renderSettled';
+import { renderSettled, settle } from '../renderSettled';
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
@@ -171,6 +172,7 @@ function seedStore() {
 
 describe('MainScreen: Home', () => {
   beforeEach(() => {
+    resetPlaybackGuard();
     useEpgStore.setState(useEpgStore.getInitialState(), true);
     seedStore();
   });
@@ -204,6 +206,45 @@ describe('MainScreen: Home', () => {
     expect(rail().queryByRole('button', { name: 'Home' })).toBeNull();
     expect(rail().getByRole('button', { name: 'Live TV' })).toHaveAttribute('aria-current', 'page');
     expect(mockedInvoke.mock.calls.some((c) => c[0] === 'get_home_rows')).toBe(false);
+  });
+
+  it('stays where it is when a search was started before the status came', async () => {
+    let answer!: (s: unknown) => void;
+    setupInvoke(true, undefined, rows, {
+      get_tmdb_status: () => new Promise((resolve) => (answer = resolve)),
+    });
+    await renderSettled(<MainScreen />);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'title' } });
+    await act(async () => answer(status(true)));
+    expect(rail().getByRole('button', { name: 'Live TV' })).toHaveAttribute('aria-current', 'page');
+    // Nor when the search is over: the start is decided once
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+    await settle();
+    expect(rail().getByRole('button', { name: 'Live TV' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('shows and plays the titles of the library as it is after a refresh', async () => {
+    let answer = rows;
+    setupInvoke(true, undefined, rows, { get_home_rows: () => answer });
+    await renderSettled(<MainScreen />);
+    await screen.findByRole('region', { name: 'Action movies' });
+    // Ids 1 to 3 are other films now
+    const renewed = [11, 12, 13].map((id) => ({
+      ...item(1),
+      channel_id: id,
+      channel: movie(id, `Title ${id}`),
+    }));
+    answer = [{ ...rows[0], items: renewed }];
+    await act(async () => {
+      usePlayerStore.getState().setChannels(renewed.map((r) => r.channel));
+      usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 }));
+    });
+    const row = await screen.findByRole('region', { name: 'Action movies' });
+    fireEvent.click(within(row).getByRole('button', { name: 'Play Title 11' }));
+    await settle();
+    const played = mockedInvoke.mock.calls.filter(([c]) => c === 'play_channel');
+    expect(played.map(([, args]) => args)).toMatchObject([{ channelId: 11 }]);
+    expect(within(row).queryByRole('button', { name: 'Play Title 2' })).toBeNull();
   });
 
   it('opens the detail view from a poster', async () => {
@@ -359,7 +400,7 @@ describe('MainScreen: Home', () => {
 
     fireEvent.change(box, { target: { value: 'Title 3' } });
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Action movies' })).toBeNull());
-    expect(await screen.findByText('1 result')).toBeInTheDocument();
+    expect(await screen.findByText('1 result in your library')).toBeInTheDocument();
 
     // Escape empties the search: Home is back
     fireEvent.keyDown(document, { key: 'Escape' });

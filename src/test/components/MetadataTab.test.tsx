@@ -96,7 +96,7 @@ describe('MetadataTab', () => {
       screen.getByRole('checkbox', { name: 'Fetch posters and details from TMDB' })
     ).toBeChecked();
     expect(
-      screen.getByText(/Titles of your movies and series are sent to TMDB/)
+      screen.getByText(/and what you search for outside Live TV and the TV Guide, are sent to TMDB/)
     ).toBeInTheDocument();
     expect(
       screen.getByText('This product uses the TMDB API but is not endorsed or certified by TMDB.')

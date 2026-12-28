@@ -76,15 +76,16 @@ pub async fn play_episode_with_season(
 
     let title_for_settings = first_title.clone();
     let db_path = state.db_path.clone();
-    let mut settings = with_db(&state.pool, move |conn| {
+    let (series, mut settings) = with_db(&state.pool, move |conn| {
         let mut settings = build_playback_options(conn, Some(&title_for_settings))?;
         let series = match series_channel_id {
-            Some(id) => queries::get_channel_by_id(conn, id)?.map(|c| c.name),
+            Some(id) => queries::get_channel_by_id(conn, id)?,
             None => None,
         };
-        settings.controls = player_controls(conn, db_path.parent(), false, series)?;
+        let name = series.as_ref().map(|c| c.name.clone());
+        settings.controls = player_controls(conn, db_path.parent(), false, name)?;
         settings.reconnect = reconnect_script(db_path.parent(), false);
-        Ok(settings)
+        Ok((series, settings))
     })
     .await?;
     settings.start_secs = start_secs;
@@ -94,7 +95,7 @@ pub async fn play_episode_with_season(
     let window = playback::play_playlist(state.mpv_player.clone(), urls, titles, settings).await?;
     if window == PlayerWindow::Main {
         progress::clear_session(&state);
-        if let Some(series) = series_channel_id {
+        if let Some(series) = &series {
             progress::begin_session(&state, series, episode_ids);
         }
         *state.current_channel.write().await = Some(CurrentChannel {
@@ -149,14 +150,15 @@ pub async fn play_series_episodes(
 
     let ids = episode_ids.clone();
     let db_path = state.db_path.clone();
-    let (episodes, mut settings) = with_db(&state.pool, move |conn| {
+    let (episodes, series, mut settings) = with_db(&state.pool, move |conn| {
         let rows = queries::get_series_episodes_by_ids(conn, &ids)?;
         let ordered = series_domain::order_episodes_by_ids(rows, &ids)?;
         let mut settings = build_playback_options(conn, Some(&ordered[0].title))?;
         let series = queries::get_channel_by_id(conn, ordered[0].series_channel_id)?;
-        settings.controls = player_controls(conn, db_path.parent(), false, series.map(|c| c.name))?;
+        let name = series.as_ref().map(|c| c.name.clone());
+        settings.controls = player_controls(conn, db_path.parent(), false, name)?;
         settings.reconnect = reconnect_script(db_path.parent(), false);
-        Ok((ordered, settings))
+        Ok((ordered, series, settings))
     })
     .await?;
 
@@ -171,11 +173,10 @@ pub async fn play_series_episodes(
         progress::clear_session(&state);
         // Every queued episode belongs to the first one's series (the frontend
         // queues one season), and progress keys them by their row id
-        progress::begin_session(
-            &state,
-            first.series_channel_id,
-            episodes.iter().map(|e| e.id.to_string()).collect(),
-        );
+        if let Some(series) = &series {
+            let ids = episodes.iter().map(|e| e.id.to_string()).collect();
+            progress::begin_session(&state, series, ids);
+        }
         *state.current_channel.write().await = Some(CurrentChannel {
             id: None,
             name: first.title.clone(),
