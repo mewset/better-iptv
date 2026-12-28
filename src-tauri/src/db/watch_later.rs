@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use crate::db::models::TmdbKey;
-use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{params, Connection, OptionalExtension, Result, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -81,7 +81,8 @@ fn map_row(row: &Row<'_>) -> Result<SavedTitle> {
         title: row.get(6)?,
         original_title: row.get(7)?,
         year: row.get(8)?,
-        alt_titles: serde_json::from_str(&alt_titles).unwrap_or_default(),
+        alt_titles: serde_json::from_str(&alt_titles)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(9, Type::Text, Box::new(e)))?,
         poster_path: row.get(10)?,
         four_k: row.get(11)?,
         state: row.get(12)?,
@@ -358,9 +359,25 @@ mod tests {
     #[test]
     fn mark_new_touches_only_the_given_rows() {
         let (conn, playlist_id) = setup();
-        one_of_each(&conn, playlist_id);
-        mark_new(&conn, &[]).unwrap();
-        assert_eq!(states(&conn, playlist_id)[0], SavedState::Waiting);
+        let first = insert(&conn, &saved(playlist_id, "Heat")).unwrap();
+        insert(&conn, &saved(playlist_id, "Ronin")).unwrap();
+        mark_new(&conn, &[first]).unwrap();
+        assert_eq!(
+            states(&conn, playlist_id),
+            [SavedState::New, SavedState::Waiting]
+        );
+    }
+
+    #[test]
+    fn unreadable_alt_titles_are_an_error() {
+        let (conn, playlist_id) = setup();
+        insert(&conn, &saved(playlist_id, "Heat")).unwrap();
+        conn.execute("UPDATE watch_later SET alt_titles = '[\"Hetta\"'", [])
+            .unwrap();
+        assert!(matches!(
+            list(&conn, playlist_id),
+            Err(rusqlite::Error::FromSqlConversionFailure(9, Type::Text, _))
+        ));
     }
 
     #[test]

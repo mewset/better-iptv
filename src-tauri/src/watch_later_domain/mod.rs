@@ -70,7 +70,6 @@ mod tests {
 
     #[test]
     fn a_row_matched_to_another_id_is_not() {
-        // Even the row it was saved from, once that row is matched elsewhere
         let row = key("heat", 1995);
         let ids = HashMap::from([(row.clone(), 2)]);
         assert!(!is_title(&saved(Some(1), None), &row, &ids));
