@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { usePlayerStore } from '../stores/player-store';
 import { searchTmdbTitles, type TitleHit } from '../lib/tauri';
 import { logger } from '../lib/logger';
@@ -10,6 +10,8 @@ const MIN_QUERY_LENGTH = 2;
 export type TmdbSearchStatus = 'idle' | 'loading' | 'ok' | 'off' | 'error';
 
 interface TitleAnswer {
+  /** The question it answers. */
+  key: string;
   status: 'ok' | 'off' | 'error';
   movies: TitleHit[];
   series: TitleHit[];
@@ -18,37 +20,40 @@ interface TitleAnswer {
 const NO_HITS: TitleHit[] = [];
 
 /**
- * Movies and series on TMDB for a search. The answer belongs to the request
- * it came for: from the first render of another query or profile the status
- * is `loading`, never the previous hits.
+ * Movies and series on TMDB for a search. TMDB is asked about `typed`, what
+ * the search box holds, once it has rested. What comes back is the answer for
+ * `shown`, the query whose library results are on screen, which can be a
+ * little behind: until there is one the status is `loading`.
  */
 export function useTmdbTitleSearch(
-  query: string,
-  playlistId: number | null
+  typed: string,
+  playlistId: number | null,
+  shown: string
 ): { status: TmdbSearchStatus; movies: TitleHit[]; series: TitleHit[]; retry: () => void } {
-  const text = query.trim();
   // Known from boot: without it every key would flash "Searching TMDB…"
   const off = usePlayerStore((s) => s.tmdbStatus?.enabled === false);
+  // Which rows are a title is part of the answer, so a refresh outdates it
+  const refreshes = usePlayerStore((s) => s.playlistRefreshes);
   const [attempt, setAttempt] = useState(0);
-  const [answered, setAnswered] = useState<{ request: object; answer: TitleAnswer } | null>(null);
+  const [answer, setAnswer] = useState<TitleAnswer | null>(null);
 
-  // A new object per query, profile and attempt
-  const request = useMemo(
-    () =>
-      off || playlistId === null || text.length < MIN_QUERY_LENGTH
-        ? null
-        : { playlistId, text, attempt },
-    [off, playlistId, text, attempt]
-  );
+  /** Names the question a query stands for now; null when there is none to ask. */
+  const keyOf = (query: string) =>
+    off || playlistId === null || query.trim().length < MIN_QUERY_LENGTH
+      ? null
+      : `${playlistId}\n${refreshes}\n${attempt}\n${query.trim()}`;
 
+  const text = typed.trim();
+  const key = keyOf(typed);
+  const answeredKey = answer?.key ?? null;
   useEffect(() => {
-    if (!request) return;
+    if (key === null || playlistId === null || key === answeredKey) return;
     let current = true;
-    const settle = (answer: TitleAnswer) => {
-      if (current) setAnswered({ request, answer });
+    const settle = (result: Omit<TitleAnswer, 'key'>) => {
+      if (current) setAnswer({ key, ...result });
     };
     const timer = setTimeout(() => {
-      searchTmdbTitles(request.playlistId, request.text)
+      searchTmdbTitles(playlistId, text)
         .then(({ enabled, movies, series }) =>
           settle({ status: enabled ? 'ok' : 'off', movies, series })
         )
@@ -61,15 +66,21 @@ export function useTmdbTitleSearch(
       current = false;
       clearTimeout(timer);
     };
-  }, [request]);
+  }, [key, answeredKey, playlistId, text]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
-  const answer = request && answered?.request === request ? answered.answer : null;
+  const shownKey = keyOf(shown);
+  const current = shownKey !== null && shownKey === answeredKey ? answer : null;
   return {
-    status: off && text !== '' ? 'off' : !request ? 'idle' : (answer?.status ?? 'loading'),
-    movies: answer?.movies ?? NO_HITS,
-    series: answer?.series ?? NO_HITS,
+    status:
+      off && shown.trim() !== ''
+        ? 'off'
+        : shownKey === null
+          ? 'idle'
+          : (current?.status ?? 'loading'),
+    movies: current?.movies ?? NO_HITS,
+    series: current?.series ?? NO_HITS,
     retry,
   };
 }

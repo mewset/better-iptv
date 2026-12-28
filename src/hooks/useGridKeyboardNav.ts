@@ -20,6 +20,8 @@ export interface GridKeyboardNavOptions<T extends GridItem> {
   onActivate: (item: T) => void;
   /** Bring the card at `index` into view. */
   scrollToIndex: (index: number) => void;
+  /** Tells the cells of two grids on one page apart, whose items may share ids. */
+  name?: string;
 }
 
 export interface GridKeyboardNav<T extends GridItem> {
@@ -51,7 +53,7 @@ export interface GridKeyboardNav<T extends GridItem> {
 }
 
 /** DOM id of the cell of a card. */
-export const gridCellId = (item: GridItem) => `grid-cell-${item.id}`;
+export const gridCellId = (item: GridItem, name = 'grid') => `${name}-cell-${item.id}`;
 
 /** The attribute a cell carries its index in (`data-grid-index`), so a click can say which card it hit. */
 const GRID_INDEX_ATTRIBUTE = 'data-grid-index';
@@ -98,6 +100,7 @@ export function useGridKeyboardNav<T extends GridItem>({
   firstVisibleIndex,
   onActivate,
   scrollToIndex,
+  name,
 }: GridKeyboardNavOptions<T>): GridKeyboardNav<T> {
   const [active, setActive] = useState<Active | null>(null);
   const [keyboard, setKeyboard] = useState(false);
@@ -239,14 +242,15 @@ export function useGridKeyboardNav<T extends GridItem>({
     gridProps: {
       ref: gridRef,
       tabIndex: 0,
-      'aria-activedescendant': activeIndex === null ? undefined : gridCellId(items[activeIndex]),
+      'aria-activedescendant':
+        activeIndex === null ? undefined : gridCellId(items[activeIndex], name),
       onKeyDown,
       onFocus,
       onBlur,
       onMouseDown,
       onMouseUp,
     },
-    cellId: gridCellId,
+    cellId: (item) => gridCellId(item, name),
     focus,
   };
 }

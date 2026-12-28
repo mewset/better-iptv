@@ -1,15 +1,22 @@
 import { memo, type ReactNode } from 'react';
 import { getGridClasses } from '../hooks/useResponsiveGrid';
+import type { GridKeyboardNav } from '../hooks/useGridKeyboardNav';
 import type { TmdbSearchStatus } from '../hooks/useTmdbTitleSearch';
 import type { TitleHit } from '../lib/tauri';
 import tmdbLogo from '../assets/tmdb/tmdb-blue-short.svg';
 import { MissingPosterCard } from './MissingPosterCard';
+import { TitleGrid } from './TitleGrid';
+
+/** A hit as an item of the keyboard grid. */
+export const hitItem = (hit: TitleHit) => ({ id: hit.tmdb_id, hit });
 
 interface TmdbResultsProps {
   status: TmdbSearchStatus;
   /** The titles the library does not have, of the type on screen. */
   hits: TitleHit[];
   columns: number;
+  /** The keyboard in `hits`, as `hitItem`s: MainScreen's, which has another grid above. */
+  nav: GridKeyboardNav<ReturnType<typeof hitItem>>;
   isSaved: (hit: TitleHit) => boolean;
   onToggle: (hit: TitleHit) => void;
   onOpen: (hit: TitleHit) => void;
@@ -73,21 +80,20 @@ function Section({
  * does not have, or that TMDB is being asked or did not answer. At most ten
  * cards, so they are not virtualised.
  */
-export const TmdbResults = memo(function TmdbResults({
+export function TmdbResults({
   status,
   hits,
   columns,
+  nav,
   isSaved,
   onToggle,
   onOpen,
   onRetry,
 }: TmdbResultsProps) {
-  const grid = `grid ${getGridClasses(columns)} gap-x-4 gap-y-5`;
-
   if (status === 'loading') {
     return (
       <Section note="Searching TMDB…" busy>
-        <div className={grid} aria-hidden="true">
+        <div className={`grid ${getGridClasses(columns)} gap-4`} aria-hidden="true">
           {Array.from({ length: columns }, (_, i) => (
             <div
               key={i}
@@ -125,13 +131,20 @@ export const TmdbResults = memo(function TmdbResults({
         </span>
       }
     >
-      <ul className={grid}>
-        {hits.map((hit) => (
-          <li key={hit.tmdb_id} className="min-w-0">
-            <HitCard hit={hit} saved={isSaved(hit)} onToggle={onToggle} onOpen={onOpen} />
-          </li>
-        ))}
-      </ul>
+      <TitleGrid
+        labelId="tmdb-results"
+        items={hits.map(hitItem)}
+        columns={columns}
+        nav={nav}
+        renderCard={(index) => (
+          <HitCard
+            hit={hits[index]}
+            saved={isSaved(hits[index])}
+            onToggle={onToggle}
+            onOpen={onOpen}
+          />
+        )}
+      />
     </Section>
   );
-});
+}

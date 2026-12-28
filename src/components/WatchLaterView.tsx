@@ -8,12 +8,13 @@ import {
   type Ref,
 } from 'react';
 import { Bookmark, Search } from 'lucide-react';
-import { gridCellId, useGridKeyboardNav, type GridKeyboardNav } from '../hooks/useGridKeyboardNav';
-import { getGridClasses, useResponsiveGrid } from '../hooks/useResponsiveGrid';
+import { useResponsiveGrid } from '../hooks/useResponsiveGrid';
+import { useTitleNav } from '../hooks/useTitleNav';
 import type { WatchLaterItem } from '../lib/tauri';
 import type { ReadyTitle } from '../lib/watchLater';
 import type { Channel } from '../types';
 import { MissingPosterCard } from './MissingPosterCard';
+import { TitleGrid } from './TitleGrid';
 
 /** What MainScreen asks of the view when a page that covered it closes. */
 export interface WatchLaterHandle {
@@ -43,29 +44,6 @@ interface WatchLaterViewProps {
 
 type Part = 'ready' | 'waiting';
 
-const cellOf = (item: WatchLaterItem) => document.getElementById(gridCellId(item));
-
-/** `useGridKeyboardNav` for a grid that is not virtualised: every cell is there to be measured. */
-function useTitleNav(
-  items: WatchLaterItem[],
-  { columns, windowRows }: { columns: number; windowRows: number },
-  scrollerRef: { current: HTMLDivElement | null },
-  onActivate: (item: WatchLaterItem) => void
-) {
-  return useGridKeyboardNav({
-    items,
-    columns,
-    pageRows: Math.max(windowRows - 1, 1),
-    listKey: 'later',
-    firstVisibleIndex: () => {
-      const top = scrollerRef.current?.getBoundingClientRect().top ?? 0;
-      return items.findIndex((i) => (cellOf(i)?.getBoundingClientRect().bottom ?? 0) > top);
-    },
-    onActivate,
-    scrollToIndex: (index) => cellOf(items[index])?.scrollIntoView({ block: 'nearest' }),
-  });
-}
-
 /** One waiting title. Memoised, so its handlers are the same until the title changes. */
 const WaitingCard = memo(function WaitingCard({
   item,
@@ -89,62 +67,6 @@ const WaitingCard = memo(function WaitingCard({
     />
   );
 });
-
-function TitleGrid({
-  labelId,
-  items,
-  columns,
-  nav,
-  renderCard,
-}: {
-  labelId: string;
-  items: WatchLaterItem[];
-  columns: number;
-  nav: GridKeyboardNav<WatchLaterItem>;
-  renderCard: (index: number) => ReactNode;
-}) {
-  const rows = Array.from({ length: Math.ceil(items.length / columns) }, (_, row) => row * columns);
-  return (
-    <div
-      role="grid"
-      aria-labelledby={labelId}
-      aria-rowcount={rows.length}
-      aria-colcount={columns}
-      {...nav.gridProps}
-      className="flex flex-col gap-5 outline-none"
-    >
-      {rows.map((start, row) => (
-        <div
-          key={start}
-          role="row"
-          aria-rowindex={row + 1}
-          className={`grid ${getGridClasses(columns)} gap-4`}
-        >
-          {items.slice(start, start + columns).map((item, column) => {
-            const index = start + column;
-            const isActive = nav.activeIndex === index;
-            return (
-              <div
-                key={item.id}
-                id={nav.cellId(item)}
-                role="gridcell"
-                aria-selected={isActive}
-                data-grid-index={index}
-                className={`min-w-0 rounded-xl ${
-                  isActive && nav.ringVisible
-                    ? 'ring-2 ring-accent ring-offset-2 ring-offset-bg'
-                    : ''
-                }`}
-              >
-                {renderCard(index)}
-              </div>
-            );
-          })}
-        </div>
-      ))}
-    </div>
-  );
-}
 
 const HEADING = 'font-display text-xl font-semibold text-text';
 
@@ -172,12 +94,27 @@ export function WatchLaterView({
   const parts = {
     ready: {
       items: readyItems,
-      nav: useTitleNav(readyItems, grid, scrollerRef, (item) => {
-        const title = ready.find((t) => t.item === item);
-        if (title) onOpenReady(title.channel);
+      nav: useTitleNav({
+        items: readyItems,
+        grid,
+        scrollerRef,
+        listKey: 'later',
+        onActivate: (item) => {
+          const title = ready.find((t) => t.item === item);
+          if (title) onOpenReady(title.channel);
+        },
       }),
     },
-    waiting: { items: waiting, nav: useTitleNav(waiting, grid, scrollerRef, onOpenMissing) },
+    waiting: {
+      items: waiting,
+      nav: useTitleNav({
+        items: waiting,
+        grid,
+        scrollerRef,
+        listKey: 'later',
+        onActivate: onOpenMissing,
+      }),
+    },
   };
 
   /** Focuses a part's card at `index`, or whatever is left of the page when the part is gone. */

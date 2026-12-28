@@ -25,6 +25,7 @@ export async function reloadAfterPlaylistRefresh(playlistId: number): Promise<vo
     // A switch while the fetch was in flight: these are the old profile's channels
     if (store().currentPlaylist?.id !== playlistId) return;
     store().setChannels(freshChannels);
+    usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 }));
   } catch (err) {
     logger.error('Failed to reload channels after refresh:', err);
   }

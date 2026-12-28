@@ -164,6 +164,8 @@ interface PlayerState {
    */
   pendingEpgKeys: EpgKeys | null;
   setChannels: (channels: Channel[]) => void;
+  /** Playlist refreshes whose channels are in: what was asked about the library before is outdated. */
+  playlistRefreshes: number;
   /** Fetches live channels, then the library, and merges them. Never rejects. */
   loadChannels: (playlistId: number) => Promise<void>;
   /** Refetches only the library after a library-only error, else loadChannels for the current playlist. */
@@ -310,6 +312,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   pendingFavorites: new Map<number, boolean>(),
   channelLoad: { live: 'loading', library: 'loading' },
   pendingEpgKeys: null,
+  playlistRefreshes: 0,
   setChannels: (channels) => {
     // Supersedes a load in flight (refresh flows and Setup)
     channelLoadToken++;

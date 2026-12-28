@@ -7,6 +7,7 @@ import { useEpgStore } from '../../stores/epg-store';
 import { useWatchLaterStore } from '../../stores/watch-later-store';
 import type { TitleHit, WatchLaterItem } from '../../lib/tauri';
 import type { Channel, Playlist } from '../../types';
+import { reloadAfterPlaylistRefresh } from '../../lib/afterPlaylistRefresh';
 import { renderSettled } from '../renderSettled';
 import { savedItem, titleHit, waitingItem } from '../watchLaterFixtures';
 
@@ -48,6 +49,8 @@ let series: TitleHit[] = [];
 let enabled = true;
 let fails = false;
 let saved: WatchLaterItem[] = [];
+/** What a refresh of the playlist brings. */
+let refreshed: Channel[] = [];
 
 const mockedInvoke = vi.mocked(invoke);
 const calls = (cmd: string) => mockedInvoke.mock.calls.filter(([c]) => c === cmd);
@@ -71,6 +74,10 @@ function setupInvoke() {
         return null;
       case 'get_channel_groups':
         return { pinned: [], others: [] };
+      case 'get_playlists':
+        return [home];
+      case 'get_channels':
+        return refreshed;
       case 'get_stale_playlist_ids':
       case 'get_tmdb_cards':
         return [];
@@ -111,13 +118,31 @@ const search = async (value: string) => {
   await answer();
 };
 
-const cards = () =>
-  screen.queryAllByRole('gridcell').map((cell) => cell.querySelector('.line-clamp-2')?.textContent);
+const box = (value: string) =>
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value } });
+const asked = () =>
+  calls('search_tmdb_titles').map(([, args]) => (args as { query: string }).query);
+const titlesIn = (root: HTMLElement) =>
+  within(root)
+    .queryAllByRole('gridcell')
+    .map((cell) => cell.querySelector('.line-clamp-2.text-sm.font-medium')?.textContent);
+const libraryGrid = () =>
+  screen.queryAllByRole('grid').find((g) => !section()?.contains(g)) ?? null;
+/** The library's results. */
+const cards = () => (libraryGrid() ? titlesIn(libraryGrid()!) : []);
+/** The card the keyboard is on, when it shows. */
+const marked = () =>
+  document.querySelector('[role="gridcell"].ring-2 .line-clamp-2.text-sm.font-medium')
+    ?.textContent ?? null;
+const key = (name: string) =>
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: name });
+/** Enough channels for the search to wait for a pause in the typing. */
+const longLibrary = () => [
+  ...library,
+  ...Array.from({ length: 50_001 }, (_, i) => channel(1000 + i, `X${i}`, 'live')),
+];
 const section = () => screen.queryByRole('region', { name: 'Not in library' });
-const missing = () =>
-  within(section()!)
-    .getAllByRole('listitem')
-    .map((li) => li.querySelector('.line-clamp-2.text-text-muted')?.textContent);
+const missing = () => titlesIn(section()!);
 const tabs = () =>
   within(screen.getByRole('group', { name: 'Result types' }))
     .getAllByRole('button')
@@ -136,6 +161,7 @@ describe('MainScreen: TMDB titles in the search', () => {
     enabled = true;
     fails = false;
     saved = [];
+    refreshed = library;
     useEpgStore.setState(useEpgStore.getInitialState(), true);
     useWatchLaterStore.setState(useWatchLaterStore.getInitialState(), true);
     usePlayerStore.setState({
@@ -183,8 +209,8 @@ describe('MainScreen: TMDB titles in the search', () => {
     await search('shrek');
     fireEvent.click(screen.getByRole('button', { name: '2 more not in library' }));
     expect(globalThis.Element.prototype.scrollIntoView).toHaveBeenCalled();
-    // From here Tab reaches the titles' buttons
-    expect(document.activeElement).toContainElement(section());
+    expect(within(section()!).getByRole('grid')).toHaveFocus();
+    expect(marked()).toBe('Shrek 5');
 
     chooseTab(/Series/);
     expect(missing()).toEqual(['Shrek show']);
@@ -289,6 +315,136 @@ describe('MainScreen: TMDB titles in the search', () => {
     await search('shrek');
     expect(screen.getByRole('button', { name: 'Search everything' })).toBeInTheDocument();
     expect(screen.getByText(/Couldn’t reach TMDB/)).toBeInTheDocument();
+    expect(screen.queryByText(/No matches/)).toBeNull();
+  });
+
+  it('says that TMDB did not answer under Live TV too, and nothing else of it', async () => {
+    fails = true;
+    await renderSettled(<MainScreen />);
+    await type('svt1');
+    expect(tabNames()).toEqual(['Live TV1']);
+    expect(screen.queryByText(/TMDB/)).toBeNull();
+    await answer();
+    expect(screen.getByText(/Couldn’t reach TMDB/)).toBeInTheDocument();
+    fails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await answer();
+    expect(activeTab()).toBe('Live TV1');
+    expect(screen.queryByText(/TMDB/)).toBeNull();
+  });
+
+  it('keeps the focus in the section while TMDB is asked again', async () => {
+    fails = true;
+    await search('shrek');
+    const again = screen.getByRole('button', { name: 'Try again' });
+    again.focus();
+    fireEvent.click(again);
+    expect(again).not.toBeInTheDocument();
+    expect(document.body).not.toHaveFocus();
+    expect(document.activeElement).toContainElement(section());
+  });
+
+  it('waits for the typing itself to rest, also where the library is searched later', async () => {
+    usePlayerStore.getState().setChannels(longLibrary());
+    await renderSettled(<MainScreen />);
+    box('du');
+    await wait(400);
+    box('dun');
+    await wait(250);
+    box('dune');
+    await wait(499);
+    expect(asked()).toEqual([]);
+    await wait(1);
+    expect(asked()).toEqual(['dune']);
+  });
+
+  it('asks nothing when the search is emptied or left just before', async () => {
+    usePlayerStore.getState().setChannels(longLibrary());
+    await renderSettled(<MainScreen />);
+    box('zzqx');
+    await wait(490);
+    box('');
+    // The library's results are still those of the old query
+    expect(screen.queryByText(/No matches/)).toBeNull();
+    await wait(2000);
+    box('zzqx');
+    await wait(490);
+    fireEvent.click(screen.getByRole('button', { name: 'Series' }));
+    await wait(2000);
+    expect(asked()).toEqual([]);
+  });
+
+  it('changes TMDB’s titles together with the library’s results', async () => {
+    usePlayerStore.getState().setChannels(longLibrary());
+    await renderSettled(<MainScreen />);
+    box('shrek');
+    await wait(500);
+    expect(missing()).toEqual(['Shrek 5']);
+    box('shrek 2');
+    await wait(290);
+    expect(cards()).toEqual(['Shrek', 'Shrek 2']);
+    expect(missing()).toEqual(['Shrek 5']);
+    await wait(20);
+    expect(cards()).toEqual(['Shrek 2']);
+    expect(screen.getByText('Searching TMDB…')).toBeInTheDocument();
+  });
+
+  it('asks once more after a refresh, and shows a title that arrived only as playable', async () => {
+    await search('shrek');
+    expect(missing()).toEqual(['Shrek 5']);
+    refreshed = [...library, channel(50, 'Shrek 5')];
+    movies = [titleHit(500, 'Shrek 5', { channel_ids: [50] })];
+    await act(() => reloadAfterPlaylistRefresh(1));
+    expect(cards()).toEqual(['Shrek', 'Shrek 2', 'Shrek 5']);
+    // Not from the old answer either, while TMDB is asked
+    expect(within(section()!).queryByText('Shrek 5')).toBeNull();
+    await answer();
+    expect(section()).toBeNull();
+    await wait(2000);
+    expect(asked()).toEqual(['shrek', 'shrek']);
+  });
+
+  it('shows a title that left the library as missing after a refresh', async () => {
+    movies = [titleHit(120, 'The Lord of the Rings', { channel_ids: [20] })];
+    await search('lord of the rings');
+    expect(cards()).toEqual(['Sagan om ringen']);
+    refreshed = library.filter((c) => c.id !== 20);
+    movies = [titleHit(120, 'The Lord of the Rings')];
+    await act(() => reloadAfterPlaylistRefresh(1));
+    await answer();
+    expect(cards()).toEqual([]);
+    expect(missing()).toEqual(['The Lord of the Rings']);
+  });
+
+  it('does not ask again when a favourite changes the channel list', async () => {
+    await search('shrek');
+    act(() => usePlayerStore.setState((s) => ({ channels: s.channels.map((c) => ({ ...c })) })));
+    await wait(2000);
+    expect(asked()).toEqual(['shrek']);
+  });
+
+  it('walks the missing titles with the arrows when they are the only results', async () => {
+    movies = [titleHit(500, 'Dune: Part Three'), titleHit(501, 'Dune Drifter')];
+    await search('dune');
+    screen.getByRole('searchbox').focus();
+    key('ArrowDown');
+    expect(marked()).toBe('Dune: Part Three');
+    key('ArrowRight');
+    expect(marked()).toBe('Dune Drifter');
+    key('Enter');
+    expect(marked()).toBe('Dune Drifter');
+  });
+
+  it('gives the arrows to the library’s results first, as the list page does', async () => {
+    // The same number as a channel's id: the cards must still be told apart
+    movies = [titleHit(10, 'Shrek 5')];
+    await search('shrek');
+    screen.getByRole('searchbox').focus();
+    key('ArrowDown');
+    expect(marked()).toBe('Shrek');
+    expect(document.querySelectorAll('#grid-cell-10')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '1 more not in library' }));
+    expect(marked()).toBe('Shrek 5');
   });
 
   it('drops adult titles', async () => {

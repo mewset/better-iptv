@@ -1,21 +1,30 @@
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { TmdbResults } from '../../components/TmdbResults';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { TmdbResults, hitItem } from '../../components/TmdbResults';
+import { useTitleNav } from '../../hooks/useTitleNav';
 import { titleHit } from '../watchLaterFixtures';
 
 const hits = [titleHit(1, 'Shrek 5'), titleHit(2, 'Dune: Part Three')];
 
-function show(props: Partial<React.ComponentProps<typeof TmdbResults>> = {}) {
+type Props = Omit<React.ComponentProps<typeof TmdbResults>, 'nav'>;
+
+/** With the keyboard as MainScreen sets it up. */
+function Results(props: Props) {
+  const nav = useTitleNav({
+    items: props.hits.map(hitItem),
+    grid: { columns: props.columns, windowRows: 2 },
+    scrollerRef: { current: null },
+    onActivate: ({ hit }) => props.onOpen(hit),
+    listKey: 'q',
+    name: 'tmdb',
+  });
+  return <TmdbResults {...props} nav={nav} />;
+}
+
+function show(props: Partial<Props> = {}) {
   const handlers = { onToggle: vi.fn(), onOpen: vi.fn(), onRetry: vi.fn() };
   const view = render(
-    <TmdbResults
-      status="ok"
-      hits={hits}
-      columns={7}
-      isSaved={() => false}
-      {...handlers}
-      {...props}
-    />
+    <Results status="ok" hits={hits} columns={7} isSaved={() => false} {...handlers} {...props} />
   );
   return { ...handlers, ...view };
 }
@@ -27,7 +36,7 @@ describe('TmdbResults', () => {
     expect(screen.getByText('Becomes playable if your provider adds it')).toBeInTheDocument();
     expect(screen.getByText('Results from')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'TMDB' })).toBeInTheDocument();
-    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    expect(screen.getAllByRole('gridcell')).toHaveLength(2);
   });
 
   it('saves with the button and opens with the card', () => {
@@ -37,6 +46,16 @@ describe('TmdbResults', () => {
     expect(onToggle).toHaveBeenCalledWith(hits[0]);
     expect(onOpen).not.toHaveBeenCalled();
     fireEvent.click(screen.getAllByRole('article')[1]);
+    expect(onOpen).toHaveBeenCalledWith(hits[1]);
+  });
+
+  it('opens the card the arrows are on with Enter', () => {
+    globalThis.Element.prototype.scrollIntoView = vi.fn();
+    const { onOpen } = show();
+    const grid = screen.getByRole('grid', { name: 'Not in library' });
+    act(() => grid.focus());
+    fireEvent.keyDown(grid, { key: 'ArrowRight' });
+    fireEvent.keyDown(grid, { key: 'Enter' });
     expect(onOpen).toHaveBeenCalledWith(hits[1]);
   });
 

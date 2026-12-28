@@ -16,7 +16,7 @@ const asked = () => mockedInvoke.mock.calls.map(([, args]) => args);
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 const search = (query: string, playlistId: number | null = 1) =>
-  renderHook(({ q, id }) => useTmdbTitleSearch(q, id), {
+  renderHook(({ q, id }) => useTmdbTitleSearch(q, id, q), {
     initialProps: { q: query, id: playlistId },
   });
 
@@ -105,5 +105,23 @@ describe('useTmdbTitleSearch', () => {
     expect(result.current.status).toBe('off');
     await wait(1000);
     expect(asked()).toEqual([]);
+  });
+
+  it('asks for the typed query and answers for the one whose results are shown', async () => {
+    const { result, rerender } = renderHook(
+      ({ typed, shown }) => useTmdbTitleSearch(typed, 1, shown),
+      { initialProps: { typed: 'alien', shown: '' } }
+    );
+    expect(result.current.status).toBe('idle');
+    await wait(500);
+    expect(result.current.status).toBe('idle');
+    rerender({ typed: 'alien', shown: 'alien' });
+    expect(result.current.movies[0].title).toBe('alien');
+    rerender({ typed: 'aliens', shown: 'alien' });
+    expect(result.current.movies[0].title).toBe('alien');
+    // Typed back in time: it is answered already
+    rerender({ typed: 'alien', shown: 'alien' });
+    await wait(1000);
+    expect(asked()).toHaveLength(1);
   });
 });

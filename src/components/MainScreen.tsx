@@ -19,7 +19,7 @@ import {
 } from '../lib/tauri';
 import { CategoryBar } from './CategoryBar';
 import { SearchTypeTabs, SEARCH_TYPES, type SearchType } from './SearchTypeTabs';
-import { TmdbResults } from './TmdbResults';
+import { TmdbResults, hitItem } from './TmdbResults';
 import { TitleSortMenu } from './TitleSortMenu';
 import { GuideView } from './GuideView';
 import { ChannelGridPlaceholder } from './ChannelGridPlaceholder';
@@ -73,6 +73,7 @@ import { useChannelFilter } from '../hooks/useChannelFilter';
 import { useTitleRatings } from '../hooks/useTitleRatings';
 import { useUpdateCheck } from '../hooks/useUpdateCheck';
 import { useTmdbCards } from '../hooks/useTmdbCards';
+import { useTitleNav } from '../hooks/useTitleNav';
 import { useTmdbTitleSearch } from '../hooks/useTmdbTitleSearch';
 import { useHomeRows } from '../hooks/useHomeRows';
 import type { HomeHeroItem, HomePickView, HomeRailSpec } from './HomeView';
@@ -154,6 +155,7 @@ const tmdbKey = (title: { content_type: string; tmdb_id: number | null }) =>
   `${title.content_type}:${title.tmdb_id}`;
 /** Titles outside the library have no page yet. */
 const openMissing = () => {};
+const openMissingHit: (hit: TitleHit) => void = openMissing;
 
 /**
  * How long a search waits after a key. Normally just over a frame: the letter
@@ -238,9 +240,13 @@ export default function MainScreen() {
   // joins the results, at their end so that no card moves; the others are
   // listed below them. The library itself is searched once per query and gone
   // through once per answer, never per render.
+  const searchable =
+    contentTypeFilter !== 'guide' &&
+    sectionLoadStatus(contentTypeFilter, true, channelLoad) === 'loaded';
   const tmdbSearch = useTmdbTitleSearch(
-    searching && loadStatus === 'loaded' ? trimmedQuery : '',
-    currentPlaylist?.id ?? null
+    searchable ? searchQuery : '',
+    currentPlaylist?.id ?? null,
+    searching ? trimmedQuery : ''
   );
   const tmdbHits = useMemo(
     () => [...tmdbSearch.movies, ...tmdbSearch.series].filter((h) => !isAdultContent(h.title)),
@@ -299,29 +305,29 @@ export default function MainScreen() {
     if (foundCounts[most] > 0) return most;
     return SEARCH_TYPES.find((t) => has(t.type))?.type ?? 'vod';
   }, [chosenSearchType, searchCounts, foundCounts, tmdbTypes, contentTypeFilter]);
-  const filteredChannels = useMemo(
-    () =>
-      searching
-        ? searchResults
-            .filter((c) => c.content_type === searchType)
-            .concat(joinedRows.filter((c) => c.content_type === searchType))
-        : searchResults,
-    [searching, searchResults, joinedRows, searchType]
-  );
-  // Live TV is searched in the library alone
-  const tmdbShown = searching && searchType !== 'live';
+  const filteredChannels = useMemo(() => {
+    if (!searching) return searchResults;
+    const found = searchResults.filter((c) => c.content_type === searchType);
+    const joined = joinedRows.filter((c) => c.content_type === searchType);
+    return joined.length > 0 ? [...found, ...joined] : found;
+  }, [searching, searchResults, joinedRows, searchType]);
+  // TMDB has no channels. That it did not answer is about the whole search,
+  // though, and is said under every tab.
+  const posterResults = searching && searchType !== 'live';
+  const tmdbFailed = tmdbSearch.status === 'error';
   const shownHits = useMemo(
-    () => (tmdbShown ? missingHits.filter((h) => h.content_type === searchType) : NO_HITS),
-    [tmdbShown, missingHits, searchType]
+    () => (posterResults ? missingHits.filter((h) => h.content_type === searchType) : NO_HITS),
+    [posterResults, missingHits, searchType]
   );
-  // Without library results the section below speaks: what TMDB has, or that
-  // it is asked or did not answer. "No matches" is for when it has nothing
-  // either. In a category it is said whatever TMDB answers, since the button
-  // under it searches the rest of the library.
+  // "No matches" waits for TMDB's answer. Without library results the section
+  // below speaks alone, except in a category: the way to search the rest of
+  // the library is offered whatever TMDB does.
+  const unanswered = searching && (asking || tmdbFailed);
   const leftToTmdb =
-    tmdbShown &&
+    searching &&
     filteredChannels.length === 0 &&
-    (asking || (!categoryFilter && (tmdbSearch.status === 'error' || shownHits.length > 0)));
+    !categoryFilter &&
+    (unanswered || shownHits.length > 0);
 
   // TMDB status drives the Home gate: feature on, own key, background scan on.
   // The first status comes from the store (App fetched it during boot); this
@@ -819,7 +825,7 @@ export default function MainScreen() {
     estimateSize: (index) =>
       showHero && index === 0
         ? 340 + 20
-        : estimatedRowHeight + (tmdbShown ? POSTER_TITLE_HEIGHT : 0),
+        : estimatedRowHeight + (posterResults ? POSTER_TITLE_HEIGHT : 0),
     // One row above and below the view: every mounted card costs render and layout time on
     // the first frame and on every list switch. The guide and TMDB look-ahead is separate
     // (LOOKAHEAD_ROWS), so this only has to cover scrolling.
@@ -1183,6 +1189,16 @@ export default function MainScreen() {
     onActivate: kind === 'poster' ? handleOpenTitle : handleActivateChannel,
     scrollToIndex: scrollToCard,
   });
+  // After the library's, which goes first when an arrow finds nothing focused
+  const hitItems = useMemo(() => shownHits.map(hitItem), [shownHits]);
+  const hitNav = useTitleNav({
+    items: hitItems,
+    grid: { columns, windowRows },
+    scrollerRef: parentRef,
+    onActivate: ({ hit }) => openMissingHit(hit),
+    listKey,
+    name: 'tmdb',
+  });
 
   const closeDetail = useCallback(() => {
     setDetailChannel(null);
@@ -1322,13 +1338,18 @@ export default function MainScreen() {
     },
     [savedTmdbTitles, removeFromLater, saveForLater]
   );
-  // The focus goes along, so Tab carries on with the titles' own buttons
-  // instead of the results that were skipped.
   const tmdbResultsRef = useRef<HTMLDivElement>(null);
+  const focusHits = hitNav.focus;
   const showTmdbResults = useCallback(() => {
     tmdbResultsRef.current?.scrollIntoView({ block: 'start' });
+    focusHits(true, 0);
+  }, [focusHits]);
+  // The button goes while TMDB is asked; the focus stays where it was
+  const retryTmdb = tmdbSearch.retry;
+  const askTmdbAgain = useCallback(() => {
     tmdbResultsRef.current?.focus({ preventScroll: true });
-  }, []);
+    retryTmdb();
+  }, [retryTmdb]);
 
   // The search box is part of browsing, Home included: a search there shows
   // its results in Home's place, and emptying it brings Home back.
@@ -1658,7 +1679,9 @@ export default function MainScreen() {
             {/* Channel list with virtual scrolling */}
             <div
               ref={parentRef}
-              className="flex-1 overflow-y-auto px-10 pb-32 pt-5"
+              // The scroll padding is for the arrows in TMDB's titles, as on
+              // the Watch later page: clear of the dock, the heading in view
+              className="flex-1 scroll-pb-32 scroll-pt-16 overflow-y-auto px-10 pb-32 pt-5"
               id="channel-list"
               role="region"
               aria-label="Channel list"
@@ -1674,10 +1697,12 @@ export default function MainScreen() {
                   {trimmedQuery ? (
                     <>
                       <Search className="h-6 w-6" aria-hidden="true" />
-                      <p>
-                        No matches for &ldquo;{trimmedQuery}&rdquo;
-                        {categoryFilter ? ` in ${categoryFilter}` : ''}
-                      </p>
+                      {!unanswered && (
+                        <p>
+                          No matches for &ldquo;{trimmedQuery}&rdquo;
+                          {categoryFilter ? ` in ${categoryFilter}` : ''}
+                        </p>
+                      )}
                       {categoryFilter && (
                         <button
                           type="button"
@@ -1865,22 +1890,24 @@ export default function MainScreen() {
                 </div>
               )}
 
-              {/* Outside the virtualiser and the library's keyboard grid: at
-                  most ten cards, whose buttons are reached with Tab. */}
-              {tmdbShown && loadStatus === 'loaded' && (
+              {/* Outside the virtualiser: at most ten cards, in a grid of
+                  their own. The negative margin takes back the scroll padding
+                  when the link above jumps here. */}
+              {searching && loadStatus === 'loaded' && (
                 <div
                   ref={tmdbResultsRef}
                   tabIndex={-1}
-                  className={`outline-none ${filteredChannels.length > 0 ? 'pt-5' : ''}`}
+                  className={`-scroll-mt-16 outline-none ${filteredChannels.length > 0 ? 'pt-5' : ''}`}
                 >
                   <TmdbResults
-                    status={tmdbSearch.status}
+                    status={posterResults || tmdbFailed ? tmdbSearch.status : 'idle'}
                     hits={shownHits}
                     columns={columns}
+                    nav={hitNav}
                     isSaved={isSavedHit}
                     onToggle={toggleHit}
-                    onOpen={openMissing}
-                    onRetry={tmdbSearch.retry}
+                    onOpen={openMissingHit}
+                    onRetry={askTmdbAgain}
                   />
                 </div>
               )}
