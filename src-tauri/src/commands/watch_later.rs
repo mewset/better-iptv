@@ -10,6 +10,7 @@ use crate::db::models::{LibraryChannel, TmdbKey, TmdbRow};
 use crate::db::watch_later::{self, SavedState, SavedTitle};
 use crate::db::{queries, write_transaction};
 use crate::error::AppError;
+use crate::playback::progress::take_back_mark;
 use crate::state::AppState;
 use crate::tmdb::keys::{handle_unauthorized, read_language, resolve_key};
 use crate::tmdb::title_keys::TitleKeys;
@@ -277,15 +278,22 @@ pub fn save_title(
     Ok(is_new)
 }
 
-/// Put a removed title back where it was, as one the user has seen. Does
-/// nothing when it is back already.
-pub fn restore(conn: &Connection, mut saved: SavedTitle) -> Result<(), AppError> {
+/// Put a removed title back where it was. Does nothing when it is back already.
+/// `marked` is the row whose mark by hand took it off: the mark goes with it.
+pub fn restore(
+    conn: &Connection,
+    mut saved: SavedTitle,
+    marked: Option<i64>,
+) -> Result<(), AppError> {
     let tx = write_transaction(conn)?;
     if let Some(key) = &saved.lib_key {
         let row = queries::get_tmdb_row(&tx, key)?;
         follow_match(&mut saved, row.as_ref());
     }
-    saved.state = SavedState::Seen;
+    // One the library had is no news a second time
+    if saved.state == SavedState::New {
+        saved.state = SavedState::Seen;
+    }
     let titles = watch_later::settle(&tx, saved.playlist_id)?;
     let is_back = titles.iter().any(|t| {
         t.content_type == saved.content_type
@@ -294,6 +302,14 @@ pub fn restore(conn: &Connection, mut saved: SavedTitle) -> Result<(), AppError>
     });
     if !is_back {
         watch_later::insert(&tx, &saved)?;
+    }
+    if let Some(channel_id) = marked {
+        // A refresh since can have given the row to another title
+        if let Some(channel) = queries::get_channel_by_id(&tx, channel_id)? {
+            if watch_later::is_row_of(&tx, &channel, &saved)? {
+                take_back_mark(&tx, channel_id)?;
+            }
+        }
     }
     Ok(tx.commit()?)
 }
@@ -387,8 +403,9 @@ pub async fn remove_from_watch_later(state: State<'_, AppState>, id: i64) -> Res
 pub async fn restore_to_watch_later(
     state: State<'_, AppState>,
     saved: SavedTitle,
+    marked: Option<i64>,
 ) -> Result<(), AppError> {
-    with_db(&state.pool, move |conn| restore(conn, saved)).await
+    with_db(&state.pool, move |conn| restore(conn, saved, marked)).await
 }
 
 /// The user left the list: its new titles are no longer new.
@@ -807,23 +824,43 @@ mod tests {
         assert!(db.items().is_empty());
     }
 
+    /// Takes the only item off the list and returns it.
+    fn take_off(db: &Db) -> SavedTitle {
+        watch_later::delete(&db.conn, db.item().saved.id)
+            .unwrap()
+            .unwrap()
+    }
+
     #[test]
-    fn restore_keeps_the_place_and_announces_nothing() {
+    fn a_waiting_title_waits_on_when_it_is_put_back() {
         let db = Db::new();
         db.save_title(949, "Heat");
-        let removed = watch_later::delete(&db.conn, db.item().saved.id)
-            .unwrap()
-            .unwrap();
-        let row = db.channel("Heat", "vod");
-        db.correct(row, 949);
-
-        restore(&db.conn, removed.clone()).unwrap();
+        let removed = take_off(&db);
+        restore(&db.conn, removed.clone(), None).unwrap();
         let item = db.item();
         assert_eq!(item.saved.added_at, NOW);
-        assert_eq!(item.saved.state, SavedState::Seen);
-
-        restore(&db.conn, removed).unwrap();
+        assert_eq!(item.saved.state, SavedState::Waiting);
+        restore(&db.conn, removed, None).unwrap();
         assert_eq!(db.items().len(), 1, "already back");
+
+        let row = db.channel("Heat", "vod");
+        db.correct(row, 949);
+        assert_eq!(db.item().saved.state, SavedState::New, "still announced");
+    }
+
+    #[test]
+    fn a_title_the_library_had_is_seen_when_it_is_put_back() {
+        let db = Db::new();
+        db.save_title(949, "Heat");
+        let row = db.channel("Heat", "vod");
+        db.correct(row, 949);
+        assert_eq!(db.item().saved.state, SavedState::New);
+        for _ in 0..2 {
+            restore(&db.conn, take_off(&db), None).unwrap();
+            let item = db.item();
+            assert_eq!(item.saved.added_at, NOW);
+            assert_eq!(item.saved.state, SavedState::Seen);
+        }
     }
 
     #[test]
@@ -834,8 +871,8 @@ mod tests {
         let removed = watch_later::delete(&db.conn, db.item().saved.id)
             .unwrap()
             .unwrap();
-        restore(&db.conn, removed.clone()).unwrap();
-        restore(&db.conn, removed).unwrap();
+        restore(&db.conn, removed.clone(), None).unwrap();
+        restore(&db.conn, removed, None).unwrap();
         assert!(db.item().saved.four_k);
     }
 
@@ -919,7 +956,7 @@ mod tests {
             .unwrap()
             .unwrap();
         db.match_to(row, 2, "Heat", Some(1995));
-        restore(&db.conn, removed).unwrap();
+        restore(&db.conn, removed, None).unwrap();
         db.assert_item_is(2, "Heat", Some(1995));
     }
 

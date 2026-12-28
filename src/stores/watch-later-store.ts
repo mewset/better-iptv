@@ -48,13 +48,19 @@ interface WatchLaterState {
   saveTitle: (title: SaveTitle) => Promise<void>;
   remove: (item: WatchLaterItem) => Promise<void>;
   /**
-   * The backend took a film off the list because it was watched. `unmark`
-   * takes back a mark set by hand, which Undo then does too; what playback
-   * recorded stays.
+   * The backend took a film off the list because it was watched. Undo takes
+   * back a mark set by hand too; what playback recorded stays.
    */
-  leftWatched: (title: SavedTitle, unmark?: () => Promise<void>) => Promise<void>;
+  leftWatched: (title: SavedTitle, mark?: HandMark) => Promise<void>;
   /** The list was left: its titles are no longer "New". */
   markSeen: () => Promise<void>;
+}
+
+/** A film marked as watched by hand. */
+interface HandMark {
+  channelId: number;
+  /** Reads the marks again, for when this one is taken back. */
+  reload: () => Promise<void>;
 }
 
 const NOTHING_LOADED = {
@@ -173,19 +179,19 @@ async function savedNow(
 const UNDO = 'Undo';
 
 /** Undo of a removal. */
-async function restore(title: SavedTitle, unmark?: () => Promise<void>): Promise<void> {
+async function restore(title: SavedTitle, mark?: HandMark): Promise<void> {
   try {
-    await restoreToWatchLater(savedTitle(title));
+    await restoreToWatchLater(savedTitle(title), mark?.channelId ?? null);
   } catch (err) {
     failed(title.playlist_id, err);
     return;
   }
-  await unmark?.();
+  await mark?.reload();
   await reloadWatchLater();
 }
 
 /** The backend has taken `title` off its list: so does this one, and says so with an Undo. */
-async function takenOff(title: SavedTitle, message: string, unmark?: () => Promise<void>) {
+async function takenOff(title: SavedTitle, message: string, mark?: HandMark) {
   if (title.playlist_id !== currentPlaylistId()) return;
   // Gone at once, and no load that started before the removal brings it back
   latestRequest++;
@@ -195,7 +201,7 @@ async function takenOff(title: SavedTitle, message: string, unmark?: () => Promi
   }
   notify(title.playlist_id, message, {
     label: UNDO,
-    run: () => void restore(title, unmark),
+    run: () => void restore(title, mark),
   });
   await reloadWatchLater();
 }
@@ -297,8 +303,8 @@ export const useWatchLaterStore = create<WatchLaterState>((set, get) => ({
     await takenOff(item, `Removed ${item.title} from Watch later`);
   },
 
-  leftWatched: (title, unmark) =>
-    takenOff(title, `Watched. Removed ${title.title} from Watch later`, unmark),
+  leftWatched: (title, mark) =>
+    takenOff(title, `Watched. Removed ${title.title} from Watch later`, mark),
 
   markSeen: async () => {
     const { playlistId, items } = get();

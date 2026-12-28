@@ -277,6 +277,23 @@ pub fn set_watched(
     Ok(removed)
 }
 
+/// Takes back a mark by hand on a film, and only that: what playback recorded
+/// stays, a finished film included, and a row it never wrote to was the mark's
+/// own. Call it in a write transaction.
+pub fn take_back_mark(conn: &Connection, channel_id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM watch_progress
+         WHERE channel_id = ?1 AND episode_id = '' AND played_at IS NULL",
+        [channel_id],
+    )?;
+    conn.execute(
+        "UPDATE watch_progress SET watched = position_secs >= duration_secs * ?2
+         WHERE channel_id = ?1 AND episode_id = ''",
+        params![channel_id, WATCHED_FRACTION],
+    )?;
+    Ok(())
+}
+
 /// One title's progress, as the frontend gets it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WatchProgress {
@@ -839,6 +856,83 @@ mod tests {
         let writes = step(&mut session, snap(600.0, Some(2400.0), 1));
         assert_eq!(writes.len(), 2);
         super::apply(&conn, &session.title, &writes, 300).unwrap();
+        assert_eq!(list(&conn, p).unwrap(), before);
+    }
+
+    /// Marks a saved film by hand after `percent` of it, if any, was played,
+    /// and returns what left the list with the progress from before the mark.
+    fn mark_saved(
+        conn: &Connection,
+        playlist_id: i64,
+        id: i64,
+        percent: Option<f64>,
+    ) -> (SavedTitle, Vec<WatchProgress>) {
+        save(conn, playlist_id, id);
+        if let Some(percent) = percent {
+            play_to(conn, &mut film(id), percent);
+        }
+        let before = list(conn, playlist_id).unwrap();
+        let removed = set_watched(conn, id, "", true, 500).unwrap().unwrap();
+        (removed, before)
+    }
+
+    #[test]
+    fn undo_of_a_mark_keeps_where_the_film_was_left() {
+        let (conn, p, id) = library("Heat (1995)", "vod");
+        let (removed, before) = mark_saved(&conn, p, id, Some(40.0));
+        restore(&conn, removed, Some(id)).unwrap();
+        let after = list(&conn, p).unwrap();
+        let kept = |rows: &[WatchProgress]| -> Vec<_> {
+            rows.iter()
+                .map(|r| (r.position_secs, r.duration_secs, r.watched, r.played_at))
+                .collect()
+        };
+        assert_eq!(kept(&after), kept(&before));
+        assert_eq!(kept(&after), [(2400.0, 6000.0, false, Some(100))]);
+        assert!(is_saved(&conn, p));
+    }
+
+    #[test]
+    fn undo_of_a_mark_removes_the_row_the_mark_made() {
+        let (conn, p, id) = library("Heat (1995)", "vod");
+        let (removed, before) = mark_saved(&conn, p, id, None);
+        assert!(before.is_empty());
+        restore(&conn, removed, Some(id)).unwrap();
+        assert!(list(&conn, p).unwrap().is_empty());
+        assert!(is_saved(&conn, p));
+    }
+
+    #[test]
+    fn undo_of_a_mark_leaves_what_playback_finished_since() {
+        let (conn, p, id) = library("Heat (1995)", "vod");
+        let (removed, _) = mark_saved(&conn, p, id, Some(40.0));
+        play_to(&conn, &mut film(id), 95.0);
+        restore(&conn, removed, Some(id)).unwrap();
+        assert!(list(&conn, p).unwrap()[0].watched);
+    }
+
+    #[test]
+    fn undo_of_a_mark_leaves_the_film_that_took_the_row_over_alone() {
+        let (conn, p, id) = library("Heat (1995)", "vod");
+        let (removed, _) = mark_saved(&conn, p, id, Some(40.0));
+        rename(&conn, id, "Moonfall (2022)");
+        let before = list(&conn, p).unwrap();
+        restore(&conn, removed, Some(id)).unwrap();
+        assert_eq!(list(&conn, p).unwrap(), before);
+        assert!(is_saved(&conn, p));
+    }
+
+    #[test]
+    fn a_mark_is_not_taken_back_when_the_title_cannot_be_put_back() {
+        let (conn, p, id) = library("Heat (1995)", "vod");
+        let (removed, _) = mark_saved(&conn, p, id, Some(40.0));
+        let before = list(&conn, p).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON watch_later
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+        assert!(restore(&conn, removed, Some(id)).is_err());
         assert_eq!(list(&conn, p).unwrap(), before);
     }
 }

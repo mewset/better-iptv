@@ -105,8 +105,8 @@ export const useProgressStore = create<ProgressState>((set, get) => ({
     }
     if (leftList) {
       // Its Undo takes back this very mark
-      const unmark = () => get().setWatched(channelId, episodeId, false);
-      void useWatchLaterStore.getState().leftWatched(leftList, unmark);
+      const reload = () => get().load(get().playlistId);
+      void useWatchLaterStore.getState().leftWatched(leftList, { channelId, reload });
     }
     await get().load(get().playlistId);
   },

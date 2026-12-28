@@ -2,7 +2,7 @@
 //! profile (playlist). All SQL for the feature lives here.
 
 use crate::commands::tmdb::cache_key_for;
-use crate::db::models::{TmdbKey, TmdbRow};
+use crate::db::models::{Channel, TmdbKey, TmdbRow};
 use crate::db::queries;
 use crate::watch_later_domain::{is_title, settled};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
@@ -154,17 +154,24 @@ pub fn remove_watched(conn: &Connection, channel_id: i64) -> Result<Option<Saved
     if channel.content_type != "vod" {
         return Ok(None);
     }
-    let Some((key, _, _)) = cache_key_for(&channel) else {
-        return Ok(None);
+    for t in settle(conn, channel.playlist_id)? {
+        if is_row_of(conn, &channel, &t)? {
+            return delete(conn, t.id);
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the library row is the title, which is up to date with its match
+/// (`settle`, `follow_match`): the row's own match is then the only one that
+/// counts.
+pub fn is_row_of(conn: &Connection, channel: &Channel, t: &SavedTitle) -> Result<bool> {
+    let Some((key, _, _)) = cache_key_for(channel) else {
+        return Ok(false);
     };
     let tmdb_id = queries::get_tmdb_row(conn, &key)?.and_then(|row| row.tmdb_id);
-    // The titles are settled, so this row's match is the only one that counts
     let ids: HashMap<TmdbKey, i64> = tmdb_id.map(|id| (key.clone(), id)).into_iter().collect();
-    let titles = settle(conn, channel.playlist_id)?;
-    match titles.iter().find(|t| is_title(t, &key, &ids)) {
-        Some(t) => delete(conn, t.id),
-        None => Ok(None),
-    }
+    Ok(channel.playlist_id == t.playlist_id && is_title(t, &key, &ids))
 }
 
 pub fn set_four_k(conn: &Connection, id: i64, four_k: bool) -> Result<()> {

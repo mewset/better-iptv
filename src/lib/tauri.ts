@@ -339,9 +339,12 @@ export async function removeFromWatchLater(id: number): Promise<void> {
   await invoke('remove_from_watch_later', { id });
 }
 
-/** Puts a removed title back where it was. */
-export async function restoreToWatchLater(saved: SavedTitle): Promise<void> {
-  await invoke('restore_to_watch_later', { saved });
+/**
+ * Puts a removed title back where it was. `marked` is the channel whose mark
+ * by hand took it off: that mark is taken back with it, and nothing else.
+ */
+export async function restoreToWatchLater(saved: SavedTitle, marked: number | null): Promise<void> {
+  await invoke('restore_to_watch_later', { saved, marked });
 }
 
 export async function markWatchLaterSeen(playlistId: number): Promise<void> {

@@ -310,7 +310,7 @@ describe('a film that left the list because it was watched', () => {
     emit('watch-later-watched', takeOff());
     toast()!.action!.run();
     await vi.waitFor(() => expect(state().items).toHaveLength(1));
-    expect(calls('restore_to_watch_later')).toEqual([{ saved: stored(dune) }]);
+    expect(calls('restore_to_watch_later')).toEqual([{ saved: stored(dune), marked: null }]);
     expect(calls('set_watched')).toHaveLength(1);
   });
 
@@ -324,18 +324,18 @@ describe('a film that left the list because it was watched', () => {
     expect(calls('get_watch_progress')).toHaveLength(reads);
   });
 
-  it('by hand: is announced, and Undo unmarks the channel just marked', async () => {
-    overrides.set_watched = ({ watched }) => (watched ? takeOff() : null);
+  it('by hand: is announced, and Undo takes back the mark in the same go', async () => {
+    overrides.set_watched = takeOff;
     await setWatched(11, null, true);
     expect(state().items).toEqual([]);
     expect(toast()?.message).toBe(WATCHED);
     toast()!.action!.run();
+    const reads = calls('get_watch_progress').length;
     await vi.waitFor(() => expect(state().items).toHaveLength(1));
-    expect(calls('restore_to_watch_later')).toEqual([{ saved: stored(dune) }]);
-    expect(calls('set_watched')).toEqual([
-      { channelId: 11, episodeId: null, watched: true },
-      { channelId: 11, episodeId: null, watched: false },
-    ]);
+    expect(calls('restore_to_watch_later')).toEqual([{ saved: stored(dune), marked: 11 }]);
+    expect(calls('set_watched')).toEqual([{ channelId: 11, episodeId: null, watched: true }]);
+    // The mark is gone from the cards too
+    expect(calls('get_watch_progress')).toHaveLength(reads + 1);
   });
 
   it('by hand: a mark that took nothing off the list says nothing', async () => {
@@ -417,7 +417,7 @@ describe('a title that arrives while an Undo is showing', () => {
       'a mark by hand',
       'Watched. Removed Dune from Watch later',
       () => {
-        overrides.set_watched = ({ watched }) => (watched ? takeOff() : null);
+        overrides.set_watched = takeOff;
         return useProgressStore.getState().setWatched(10, null, true);
       },
     ],
@@ -444,7 +444,7 @@ describe('a title that arrives while an Undo is showing', () => {
     };
     toast()!.action!.run();
     await vi.waitFor(() => expect(state().items).toHaveLength(3));
-    expect(calls('restore_to_watch_later')).toEqual([{ saved: stored(dune) }]);
+    expect(calls('restore_to_watch_later')).toMatchObject([{ saved: stored(dune) }]);
 
     // The notice is gone: the next arrival is told, the one before it is not
     usePlayerStore.getState().dismissToast();
