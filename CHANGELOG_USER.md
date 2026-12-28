@@ -6,6 +6,10 @@ A simple overview of new features and improvements.
 
 ## Unreleased
 
+### New Features
+
+- Added Watch later: save movies and series for later, even ones your provider doesn't have yet
+
 ### Improvements
 
 - Search results now show up faster while you type
