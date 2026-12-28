@@ -2,10 +2,14 @@ import { TriangleAlert } from 'lucide-react';
 
 interface ChannelLoadErrorProps {
   onRetry: () => void;
+  message?: string;
 }
 
-/** Shown in place of a channel list that failed to load. Only render it in the 'error' state. */
-export function ChannelLoadError({ onRetry }: ChannelLoadErrorProps) {
+/** Shown in place of a channel list, or another list, that failed to load. Only render it in the 'error' state. */
+export function ChannelLoadError({
+  onRetry,
+  message = "Couldn't load your channels.",
+}: ChannelLoadErrorProps) {
   return (
     <div
       data-testid="channel-load-error"
@@ -13,7 +17,7 @@ export function ChannelLoadError({ onRetry }: ChannelLoadErrorProps) {
       className="flex flex-col items-center gap-4 py-16 text-center text-text-muted"
     >
       <TriangleAlert className="h-6 w-6" aria-hidden="true" />
-      <p>Couldn&apos;t load your channels.</p>
+      <p>{message}</p>
       <button
         type="button"
         onClick={onRetry}

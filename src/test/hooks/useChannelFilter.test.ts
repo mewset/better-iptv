@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import { usePlayerStore } from '../../stores/player-store';
+import { categorySectionType, usePlayerStore } from '../../stores/player-store';
 import { useChannelFilter } from '../../hooks/useChannelFilter';
 import type { Channel } from '../../types';
 
@@ -126,6 +126,17 @@ describe('channel filtering logic', () => {
 
     expect(result.current).toHaveLength(1);
     expect(result.current[0].name).toBe('Live 1');
+  });
+
+  it('Watch later lists no channels of its own, but a search from it spans everything', () => {
+    usePlayerStore
+      .getState()
+      .setChannels([makeChannel({ id: 1, name: 'Fav Movie', content_type: 'vod' })]);
+    usePlayerStore.setState({ contentTypeFilter: 'later' });
+
+    expect(renderHook(() => useChannelFilter('')).result.current).toEqual([]);
+    expect(renderHook(() => useChannelFilter('fav')).result.current).toHaveLength(1);
+    expect(categorySectionType('later')).toBeNull();
   });
 
   it("returns the new section's list in the same render the section changes", () => {

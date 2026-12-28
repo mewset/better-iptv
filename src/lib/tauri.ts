@@ -239,13 +239,126 @@ export async function getWatchProgress(playlistId: number): Promise<WatchProgres
   return await invoke('get_watch_progress', { playlistId });
 }
 
-/** Mark a film (no episode) or an episode watched, or forget its progress. */
+/**
+ * Mark a film (no episode) or an episode watched, or forget its progress.
+ * Answers with the film if the mark took it off Watch later.
+ */
 export async function setWatched(
   channelId: number,
   episodeId: string | null,
   watched: boolean
-): Promise<void> {
-  await invoke('set_watched', { channelId, episodeId, watched });
+): Promise<SavedTitle | null> {
+  return await invoke('set_watched', { channelId, episodeId, watched });
+}
+
+// ========== Watch later ==========
+
+export const WATCH_LATER_CHANGED_EVENT = 'watch-later-changed';
+
+/** Payload of the `watch-later-changed` Tauri event. */
+export interface WatchLaterChanged {
+  playlist_id: number;
+}
+
+/** Playback finished a film on the list, which took it off. Payload: its `SavedTitle`. */
+export const WATCH_LATER_WATCHED_EVENT = 'watch-later-watched';
+
+/** What TMDB data is cached under: a normalised library title, its year (0 for none) and type. */
+export interface TmdbKey {
+  title: string;
+  year: number;
+  content_type: 'vod' | 'series';
+}
+
+/** A title on a profile's Watch later list, as the backend stores it. */
+export interface SavedTitle {
+  id: number;
+  playlist_id: number;
+  content_type: 'vod' | 'series';
+  /** The title's current TMDB match. */
+  tmdb_id: number | null;
+  /** The library row it was saved from; null for a title saved from TMDB. */
+  lib_key: TmdbKey | null;
+  title: string;
+  original_title: string | null;
+  year: number | null;
+  alt_titles: string[];
+  poster_path: string | null;
+  /** The 4K version was the one saved. */
+  four_k: boolean;
+  /** Not in the library yet, there since the list was last left, or neither. */
+  state: 'waiting' | 'new' | 'seen';
+  added_at: string;
+}
+
+export interface WatchLaterItem extends SavedTitle {
+  poster_url: string | null;
+  /** The library's versions of the title, ascending; empty when it has none. */
+  channel_ids: number[];
+}
+
+/** What saving a TMDB title stores. */
+export interface SaveTitle {
+  tmdb_id: number;
+  content_type: 'vod' | 'series';
+  title: string;
+  original_title: string | null;
+  year: number | null;
+  poster_path: string | null;
+}
+
+/** A TMDB search result, with the library's versions of it. */
+export interface TitleHit extends SaveTitle {
+  rating: number | null;
+  poster_url: string | null;
+  channel_ids: number[];
+}
+
+export interface TitleSearch {
+  /** False while TMDB is off; nothing was searched then. */
+  enabled: boolean;
+  movies: TitleHit[];
+  series: TitleHit[];
+}
+
+/** A profile's list, most recently saved first. */
+export async function getWatchLater(playlistId: number): Promise<WatchLaterItem[]> {
+  return await invoke('get_watch_later', { playlistId });
+}
+
+/** Saves a movie or series of the library; for one already saved only the 4K choice changes. */
+export async function saveChannelForLater(channelId: number, fourK: boolean): Promise<void> {
+  await invoke('save_channel_for_later', { channelId, fourK });
+}
+
+export async function saveTitleForLater(playlistId: number, hit: SaveTitle): Promise<void> {
+  await invoke('save_title_for_later', { playlistId, hit });
+}
+
+export async function removeFromWatchLater(id: number): Promise<void> {
+  await invoke('remove_from_watch_later', { id });
+}
+
+/** Puts a removed title back where it was. */
+export async function restoreToWatchLater(saved: SavedTitle): Promise<void> {
+  await invoke('restore_to_watch_later', { saved });
+}
+
+export async function markWatchLaterSeen(playlistId: number): Promise<void> {
+  await invoke('mark_watch_later_seen', { playlistId });
+}
+
+/** Movies and series on TMDB, at most ten of each; rejects when TMDB could not be asked. */
+export async function searchTmdbTitles(playlistId: number, query: string): Promise<TitleSearch> {
+  return await invoke('search_tmdb_titles', { playlistId, query });
+}
+
+/** Details of a TMDB title that needs no library row. */
+export async function getTmdbTitle(
+  contentType: 'vod' | 'series',
+  tmdbId: number
+): Promise<TmdbDetails> {
+  return await invoke('get_tmdb_title', { contentType, tmdbId });
 }
 
 // ========== Settings Commands ==========

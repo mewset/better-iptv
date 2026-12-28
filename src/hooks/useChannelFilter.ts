@@ -54,6 +54,9 @@ export function useChannelFilter(debouncedSearchQuery: string): Channel[] {
         return seriesChannels;
       case 'favorites':
         return favoriteChannels;
+      case 'later':
+        // Watch later draws its own list; its titles may have no channel.
+        return [];
       case 'guide':
         // Every live channel; the guide's own Favorites chip narrows it.
         return liveChannels;

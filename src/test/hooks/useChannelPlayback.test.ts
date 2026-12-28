@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { renderHook, act, cleanup } from '@testing-library/react';
 import { useChannelPlayback } from '../../hooks/useChannelPlayback';
 import { usePlayerStore } from '../../stores/player-store';
 import {
@@ -9,10 +9,13 @@ import {
   getPlaybackStatus,
   playerState,
   stopPlayback,
+  getWatchLater,
+  type WatchLaterItem,
 } from '../../lib/tauri';
 import { useNowPlayingStore } from '../../stores/now-playing-store';
 import { resetPlaybackGuard } from '../../lib/playGuard';
 import { useProgressStore } from '../../stores/progress-store';
+import { useWatchLaterStore } from '../../stores/watch-later-store';
 import { indexProgress } from '../../lib/watchProgress';
 import type { Channel, Playlist } from '../../types';
 
@@ -23,6 +26,8 @@ vi.mock('../../lib/tauri', () => ({
   playEpisodeWithSeason: vi.fn(),
   playSeriesEpisodes: vi.fn().mockResolvedValue('main'),
   playerState: vi.fn().mockResolvedValue(null),
+  getWatchProgress: vi.fn().mockResolvedValue([]),
+  getWatchLater: vi.fn().mockResolvedValue([]),
 }));
 
 describe('useChannelPlayback.playLocalEpisodes', () => {
@@ -442,5 +447,39 @@ describe('useChannelPlayback sends ids and episodes, never stream URLs', () => {
       is_favorite: false,
     });
     expect(usePlayerStore.getState().isPlaying).toBe(true);
+  });
+});
+
+describe('useChannelPlayback and Watch later', () => {
+  const profile = (id: number): Playlist => ({ id, name: `P${id}`, auto_refresh: false });
+
+  beforeEach(() => {
+    vi.mocked(getWatchLater)
+      .mockReset()
+      .mockResolvedValue([{ id: 1, title: 'Dune', channel_ids: [10] } as WatchLaterItem]);
+    useWatchLaterStore.setState(useWatchLaterStore.getInitialState(), true);
+    usePlayerStore.setState({
+      currentPlaylist: profile(1),
+      currentChannel: null,
+      isPlaying: false,
+    });
+  });
+  afterEach(() => {
+    // Before the store is reset, or the hook would follow it
+    cleanup();
+    usePlayerStore.setState({ currentPlaylist: null, isPlaying: false });
+  });
+
+  it('loads the list of the profile on screen, and only a switch loads it again', async () => {
+    renderHook(() => useChannelPlayback());
+    await act(async () => {});
+    expect(useWatchLaterStore.getState().items).toHaveLength(1);
+    await act(async () => usePlayerStore.setState({ isPlaying: true }));
+    await act(async () => usePlayerStore.setState({ isPlaying: false }));
+    expect(vi.mocked(getWatchLater).mock.calls).toEqual([[1]]);
+
+    vi.mocked(getWatchLater).mockReturnValue(new Promise(() => {}));
+    await act(async () => usePlayerStore.setState({ currentPlaylist: profile(2) }));
+    expect(useWatchLaterStore.getState()).toMatchObject({ playlistId: 2, items: [] });
   });
 });

@@ -126,3 +126,68 @@ describe('PosterCard with TMDB data', () => {
     expect(onOpen).toHaveBeenCalledWith(movie);
   });
 });
+
+describe('PosterCard and Watch later', () => {
+  it('saves and removes with the bookmark, without opening the title', () => {
+    const onOpen = vi.fn();
+    const onToggleWatchLater = vi.fn();
+    const { rerender } = render(
+      <PosterCard channel={movie} onOpen={onOpen} onToggleWatchLater={onToggleWatchLater} />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add Past Lives to Watch later' }));
+    expect(onToggleWatchLater).toHaveBeenCalledWith(movie);
+
+    rerender(
+      <PosterCard
+        channel={movie}
+        onOpen={onOpen}
+        onToggleWatchLater={onToggleWatchLater}
+        savedForLater
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Past Lives from Watch later' }));
+    expect(onToggleWatchLater).toHaveBeenCalledTimes(2);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('has a star or a bookmark only when it can be toggled', () => {
+    render(<PosterCard channel={movie} onOpen={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: /favorites/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Watch later/ })).toBeNull();
+  });
+
+  it('writes a given title under the poster instead of over it', () => {
+    const { container } = render(
+      <PosterCard channel={movie} onOpen={vi.fn()} title="Past Lives (2023)" />
+    );
+    expect(screen.getAllByText('Past Lives (2023)')).toHaveLength(1);
+    expect(screen.getByText('Past Lives (2023)')).toHaveClass('line-clamp-2');
+    // The frame itself no longer names it
+    expect(container.querySelector('article > div')).not.toHaveTextContent('Past Lives');
+  });
+
+  it('marks a new title, and a saved one where it is asked to', () => {
+    render(<PosterCard channel={movie} onOpen={vi.fn()} isNew savedMark />);
+    expect(screen.getByText('New')).toBeInTheDocument();
+    expect(screen.getByTitle('In Watch later')).toBeInTheDocument();
+  });
+
+  it('gives nothing of it away on a blocked card', () => {
+    render(
+      <PosterCard
+        channel={movie}
+        onOpen={vi.fn()}
+        onToggleWatchLater={vi.fn()}
+        title="Past Lives"
+        isNew
+        savedMark
+        isBlocked
+        parentalVisibility="lock"
+      />
+    );
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.queryByText('Past Lives')).toBeNull();
+    expect(screen.queryByText('New')).toBeNull();
+    expect(screen.queryByTitle('In Watch later')).toBeNull();
+  });
+});

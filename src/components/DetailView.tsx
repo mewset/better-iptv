@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronLeft,
   Play,
   Star,
-  Clapperboard,
+  Bookmark,
   RefreshCw,
   Search,
   Check,
@@ -12,7 +11,6 @@ import {
   RotateCcw,
   TriangleAlert,
 } from 'lucide-react';
-import { openUrl } from '@tauri-apps/plugin-opener';
 import { usePlayerStore } from '../stores/player-store';
 import {
   getSetting,
@@ -23,7 +21,7 @@ import {
   type WatchProgress,
 } from '../lib/tauri';
 import type { Channel, Episode, SeriesInfo } from '../types';
-import { ColorBars } from './ColorBars';
+import { DetailHero, TrailerButton } from './DetailHero';
 import { logger } from '../lib/logger';
 import { errorText } from '../lib/errorText';
 import { useProgressStore } from '../stores/progress-store';
@@ -35,6 +33,7 @@ import {
   progressKey,
   resumeSecs,
 } from '../lib/watchProgress';
+import { detailMetaLine } from '../lib/tmdb';
 import { airDateLabel } from '../lib/airDate';
 import { cleanEpisodeTitle } from '../lib/episodeTitle';
 
@@ -52,6 +51,9 @@ interface DetailViewProps {
     startSecs?: number
   ) => void;
   onToggleFavorite: (channelId: number, currentValue?: boolean) => void;
+  /** Whether the bookmark is lit: this version is on the Watch later list. */
+  savedForLater: boolean;
+  onToggleWatchLater: (channel: Channel) => void;
   isPlaying: boolean;
   /** Opens the manual re-match flow. Absent: the button is not shown. */
   onFixMatch?: (channel: Channel, details: TmdbDetails) => void;
@@ -72,17 +74,6 @@ function remainingFrom(episodes: Episode[], index: number): RemainingEpisode[] {
     .slice(index)
     .sort(byEpisodeNumber)
     .map((ep) => ({ id: ep.id, title: ep.title, extension: ep.container_extension }));
-}
-
-/** "2010 · Drama, Thriller · 138 min · ★ 8.2" from whatever is known. */
-function metaRow(d: TmdbDetails | null, fallbackYear?: string): string {
-  const parts = [
-    d?.year ? String(d.year) : (fallbackYear ?? null),
-    d && d.genres.length > 0 ? d.genres.slice(0, 3).join(', ') : null,
-    d?.runtime_minutes ? `${d.runtime_minutes} min` : null,
-    d?.rating != null ? `★ ${d.rating.toFixed(1)}` : null,
-  ].filter(Boolean);
-  return parts.join(' · ');
 }
 
 /**
@@ -169,6 +160,8 @@ export default function DetailView({
   onPlay,
   onPlayEpisode,
   onToggleFavorite,
+  savedForLater,
+  onToggleWatchLater,
   isPlaying,
   onFixMatch,
   onDetails,
@@ -226,11 +219,6 @@ export default function DetailView({
   const { currentSeries, selectedSeason, setCurrentSeries, setSelectedSeason } = usePlayerStore();
   const [seriesLoading, setSeriesLoading] = useState(isSeries);
   const [seriesError, setSeriesError] = useState('');
-  // The URLs that failed to load, not flags: a changed URL gets a fresh try
-  // without an effect. A failed backdrop falls back to the blurred poster; a
-  // failed poster shows the ColorBars placeholder in the band and the frame.
-  const [failedBackdrop, setFailedBackdrop] = useState<string | null>(null);
-  const [failedPoster, setFailedPoster] = useState<string | null>(null);
   // Bumped by "Try again" after a failed load, like `attempt` for the details.
   const [seriesAttempt, setSeriesAttempt] = useState(0);
   const [episodeView, setEpisodeViewState] = useState<EpisodeView>(loadEpisodeView);
@@ -339,11 +327,9 @@ export default function DetailView({
   const title = details?.matched && details.title ? details.title : channel.name;
   const overview = details?.overview || providerPlot || '';
   const poster = details?.poster_url || providerCover || null;
-  const backdrop = details?.backdrop_url ?? null;
-  const backdropOk = backdrop !== null && backdrop !== failedBackdrop;
-  const posterOk = poster !== null && poster !== failedPoster;
+  const backdrop = details?.backdrop_url || null;
   const eyebrow = `${isSeries ? 'SERIES' : 'MOVIE'}${channel.group_name ? ` · ${channel.group_name}` : ''}`;
-  const meta = metaRow(
+  const meta = detailMetaLine(
     details,
     isSeries ? currentSeries?.info.releaseDate?.slice(0, 4) : undefined
   );
@@ -443,178 +429,127 @@ export default function DetailView({
       tabIndex={-1}
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-bg pb-32 outline-none"
     >
-      {/* Backdrop band */}
-      <div className="relative h-[280px] shrink-0 overflow-hidden bg-surface-2">
-        {backdrop && backdropOk ? (
-          <img
-            src={backdrop}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            onError={() => setFailedBackdrop(backdrop)}
-            className="h-full w-full object-cover"
-          />
-        ) : poster && posterOk ? (
-          <img
-            src={poster}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            onError={() => setFailedPoster(poster)}
-            className="h-full w-full scale-110 object-cover opacity-30 blur-2xl"
-          />
-        ) : (
-          <ColorBars label={channel.name} />
+      <DetailHero
+        backdrop={backdrop}
+        poster={poster}
+        label={channel.name}
+        eyebrow={eyebrow}
+        title={title}
+        meta={meta}
+        onBack={onBack}
+      >
+        {filmResume !== undefined && filmProgress && (
+          <div className="flex max-w-sm items-center gap-3 text-xs text-text-muted">
+            <ProgressBar fraction={progressFraction(filmProgress)} className="flex-1" />
+            {Math.max(1, Math.round((filmProgress.duration_secs - filmResume) / 60))} min left
+          </div>
         )}
-        {/* The one allowed gradient: a bottom scrim so the header reads over the art. */}
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-t from-bg via-bg/40 to-transparent"
-        />
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back"
-          className="absolute left-10 top-6 flex items-center gap-1 rounded-lg bg-bg/60 px-3 py-2 text-sm text-text hover:bg-bg/80 focus-visible:ring-2 focus-visible:ring-accent"
-        >
-          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-          Back
-        </button>
-      </div>
-
-      {/* Header */}
-      <div className="relative -mt-24 flex gap-8 px-10">
-        <div className="relative h-[300px] w-[200px] shrink-0 overflow-hidden rounded-xl border border-border bg-surface-2">
-          {posterOk ? (
-            <img
-              src={poster}
-              alt={title}
-              draggable={false}
-              onError={() => setFailedPoster(poster)}
-              className="h-full w-full object-cover"
-            />
-          ) : (
-            <ColorBars label={channel.name} />
-          )}
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col justify-end gap-3 pb-2">
-          <span className="text-xs font-bold tracking-[0.12em] text-accent-text">{eyebrow}</span>
-          <h1 className="font-display text-[40px] font-bold leading-none text-text">{title}</h1>
-          {meta && <p className="text-[13px] text-text-muted">{meta}</p>}
-          {filmResume !== undefined && filmProgress && (
-            <div className="flex max-w-sm items-center gap-3 text-xs text-text-muted">
-              <ProgressBar fraction={progressFraction(filmProgress)} className="flex-1" />
-              {Math.max(1, Math.round((filmProgress.duration_secs - filmResume) / 60))} min left
-            </div>
-          )}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            {isSeries ? (
-              <button
-                type="button"
-                onClick={playUp}
-                disabled={!up}
-                className="flex h-11 items-center gap-2 rounded-xl bg-accent px-5 font-bold text-on-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-              >
-                <Play className="h-4 w-4" aria-hidden="true" />
-                {upLabel}
-                {up?.resumeSecs !== undefined && (
-                  <span className="font-medium opacity-80">· {formatPosition(up.resumeSecs)}</span>
-                )}
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onPlay(channel)}
-                  disabled={isPlaying}
-                  className="flex h-11 items-center gap-2 rounded-xl bg-accent px-5 font-bold text-on-accent focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default"
-                >
-                  {!isPlaying && <Play className="h-4 w-4" aria-hidden="true" />}
-                  {isPlaying
-                    ? 'Playing'
-                    : filmResume !== undefined
-                      ? `Resume from ${formatPosition(filmResume)}`
-                      : 'Play'}
-                </button>
-                {filmResume !== undefined && !isPlaying && (
-                  // Forgets the position, so the film plays from the start
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void setWatched(channel.id, null, false).then(() => onPlay(channel))
-                    }
-                    className="flex h-11 items-center gap-2 rounded-xl border border-border-strong px-4 font-semibold text-text hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
-                  >
-                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                    Start over
-                  </button>
-                )}
-              </>
-            )}
-            {details?.trailer_url && (
-              <button
-                type="button"
-                onClick={() =>
-                  openUrl(details.trailer_url!).catch((err) =>
-                    logger.warn('Failed to open trailer:', err)
-                  )
-                }
-                className="flex h-11 items-center gap-2 rounded-xl border border-border-strong px-4 font-semibold text-text hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <Clapperboard className="h-4 w-4" aria-hidden="true" />
-                Trailer
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {isSeries ? (
             <button
               type="button"
-              aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-              onClick={() => onToggleFavorite(channel.id, isFavorite)}
-              className="flex h-11 w-11 items-center justify-center rounded-xl border border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+              onClick={playUp}
+              disabled={!up}
+              className="flex h-11 items-center gap-2 rounded-xl bg-accent px-5 font-bold text-on-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
             >
-              <Star
-                className={`h-5 w-5 ${isFavorite ? 'fill-current text-accent-text' : 'text-text-muted'}`}
-                aria-hidden="true"
-              />
+              <Play className="h-4 w-4" aria-hidden="true" />
+              {upLabel}
+              {up?.resumeSecs !== undefined && (
+                <span className="font-medium opacity-80">· {formatPosition(up.resumeSecs)}</span>
+              )}
             </button>
-            {!isSeries && (
+          ) : (
+            <>
               <button
                 type="button"
-                aria-pressed={filmWatched}
-                aria-label={filmWatched ? 'Watched' : 'Mark as watched'}
-                title={filmWatched ? 'Watched: click to unmark' : 'Mark as watched'}
-                onClick={() => void setWatched(channel.id, null, !filmWatched)}
-                className={`flex h-11 w-11 items-center justify-center rounded-xl border hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent ${
-                  filmWatched
-                    ? 'border-accent text-accent-text'
-                    : 'border-border-strong text-text-muted'
-                }`}
+                onClick={() => onPlay(channel)}
+                disabled={isPlaying}
+                className="flex h-11 items-center gap-2 rounded-xl bg-accent px-5 font-bold text-on-accent focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default"
               >
-                <Check className="h-5 w-5" aria-hidden="true" />
+                {!isPlaying && <Play className="h-4 w-4" aria-hidden="true" />}
+                {isPlaying
+                  ? 'Playing'
+                  : filmResume !== undefined
+                    ? `Resume from ${formatPosition(filmResume)}`
+                    : 'Play'}
               </button>
-            )}
-            {onFixMatch && tmdbOn && details && (
-              <button
-                type="button"
-                onClick={() => onFixMatch(channel, details)}
-                className="flex h-11 items-center gap-2 rounded-xl px-3 text-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <Search className="h-4 w-4" aria-hidden="true" />
-                {details.matched ? 'Wrong title?' : 'Find on TMDB'}
-              </button>
-            )}
-            {detailsState === 'error' && (
-              <button
-                type="button"
-                onClick={() => setAttempt((n) => n + 1)}
-                className="flex h-11 items-center gap-2 rounded-xl px-3 text-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                Retry
-              </button>
-            )}
-          </div>
+              {filmResume !== undefined && !isPlaying && (
+                // Forgets the position, so the film plays from the start
+                <button
+                  type="button"
+                  onClick={() =>
+                    void setWatched(channel.id, null, false).then(() => onPlay(channel))
+                  }
+                  className="flex h-11 items-center gap-2 rounded-xl border border-border-strong px-4 font-semibold text-text hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  Start over
+                </button>
+              )}
+            </>
+          )}
+          {details?.trailer_url && <TrailerButton url={details.trailer_url} />}
+          <button
+            type="button"
+            aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+            onClick={() => onToggleFavorite(channel.id, isFavorite)}
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Star
+              className={`h-5 w-5 ${isFavorite ? 'fill-current text-accent-text' : 'text-text-muted'}`}
+              aria-hidden="true"
+            />
+          </button>
+          <button
+            type="button"
+            aria-label={savedForLater ? 'Remove from Watch later' : 'Add to Watch later'}
+            title={savedForLater ? 'Remove from Watch later' : 'Watch later'}
+            onClick={() => onToggleWatchLater(channel)}
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Bookmark
+              className={`h-5 w-5 ${savedForLater ? 'fill-current text-accent-text' : 'text-text-muted'}`}
+              aria-hidden="true"
+            />
+          </button>
+          {!isSeries && (
+            <button
+              type="button"
+              aria-pressed={filmWatched}
+              aria-label={filmWatched ? 'Watched' : 'Mark as watched'}
+              title={filmWatched ? 'Watched: click to unmark' : 'Mark as watched'}
+              onClick={() => void setWatched(channel.id, null, !filmWatched)}
+              className={`flex h-11 w-11 items-center justify-center rounded-xl border hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent ${
+                filmWatched
+                  ? 'border-accent text-accent-text'
+                  : 'border-border-strong text-text-muted'
+              }`}
+            >
+              <Check className="h-5 w-5" aria-hidden="true" />
+            </button>
+          )}
+          {onFixMatch && tmdbOn && details && (
+            <button
+              type="button"
+              onClick={() => onFixMatch(channel, details)}
+              className="flex h-11 items-center gap-2 rounded-xl px-3 text-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Search className="h-4 w-4" aria-hidden="true" />
+              {details.matched ? 'Wrong title?' : 'Find on TMDB'}
+            </button>
+          )}
+          {detailsState === 'error' && (
+            <button
+              type="button"
+              onClick={() => setAttempt((n) => n + 1)}
+              className="flex h-11 items-center gap-2 rounded-xl px-3 text-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Retry
+            </button>
+          )}
         </div>
-      </div>
+      </DetailHero>
 
       {/* Overview */}
       {detailsState === 'loading' && !overview ? (

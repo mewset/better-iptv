@@ -2,10 +2,12 @@ import { create } from 'zustand';
 import {
   getWatchProgress,
   setWatched as setWatchedCommand,
+  type SavedTitle,
   type WatchProgress,
 } from '../lib/tauri';
 import { indexProgress, type ProgressIndex } from '../lib/watchProgress';
 import { logger } from '../lib/logger';
+import { useWatchLaterStore } from './watch-later-store';
 
 /**
  * The profile's watch progress (`watch_progress`), reloaded while something
@@ -95,10 +97,16 @@ export const useProgressStore = create<ProgressState>((set, get) => ({
     }
   },
   setWatched: async (channelId, episodeId, watched) => {
+    let leftList: SavedTitle | null = null;
     try {
-      await setWatchedCommand(channelId, episodeId, watched);
+      leftList = await setWatchedCommand(channelId, episodeId, watched);
     } catch (err) {
       logger.warn('Could not change the watched mark:', err);
+    }
+    if (leftList) {
+      // Its Undo takes back this very mark
+      const unmark = () => get().setWatched(channelId, episodeId, false);
+      void useWatchLaterStore.getState().leftWatched(leftList, unmark);
     }
     await get().load(get().playlistId);
   },

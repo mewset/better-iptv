@@ -18,20 +18,26 @@ import type { SortableSection, TitleRatings, TitleSort } from '../lib/titleSort'
 
 /**
  * A section of the app the user is browsing: the destinations behind the
- * icon rail (Home, Live TV, Movies, Series, Favorites, TV Guide). There is
- * no catch-all 'all' section. Home exists only while the TMDB background
- * scan runs with the user's own key.
+ * icon rail (Home, Live TV, Movies, Series, Favorites, Watch later, TV
+ * Guide). There is no catch-all 'all' section. Home exists only while the
+ * TMDB background scan runs with the user's own key.
  */
-export type Section = 'home' | 'live' | 'vod' | 'series' | 'favorites' | 'guide';
+export type Section = 'home' | 'live' | 'vod' | 'series' | 'favorites' | 'later' | 'guide';
 
 /**
  * The content type whose categories (and pins) a section shows: the guide shows Live TV's,
- * Home and Favorites have no category bar.
+ * Home, Favorites and Watch later have no category bar.
  */
 export function categorySectionType(section: Section): 'live' | 'vod' | 'series' | null {
   if (section === 'guide') return 'live';
-  if (section === 'home' || section === 'favorites') return null;
+  if (section === 'home' || section === 'favorites' || section === 'later') return null;
   return section;
+}
+
+/** A toast's button. The toast is dismissed before `run`, which may show another. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
 }
 
 /** Progress of one part of the channel list: live, or the library (vod + series). */
@@ -158,6 +164,8 @@ interface PlayerState {
    */
   pendingEpgKeys: EpgKeys | null;
   setChannels: (channels: Channel[]) => void;
+  /** Playlist refreshes whose channels are in: what was asked about the library before is outdated. */
+  playlistRefreshes: number;
   /** Fetches live channels, then the library, and merges them. Never rejects. */
   loadChannels: (playlistId: number) => Promise<void>;
   /** Refetches only the library after a library-only error, else loadChannels for the current playlist. */
@@ -186,6 +194,13 @@ interface PlayerState {
   // Content Type Filter
   contentTypeFilter: Section;
   setContentTypeFilter: (filter: Section) => void;
+  /**
+   * A section asked for from outside the screen (a toast's "Show"). MainScreen
+   * goes there the way its rail does, since an open title or Settings, with
+   * its unsaved edits, is known only to it, and then sets this back to null.
+   */
+  requestedSection: Section | null;
+  requestSection: (section: Section | null) => void;
 
   // TMDB status, fetched once at boot so the start section is known before MainScreen mounts
   tmdbStatus: TmdbStatus | null;
@@ -243,8 +258,8 @@ interface PlayerState {
   setSelectedSeason: (seasonNumber: string | null) => void;
 
   // A short-lived notice at the bottom of the screen (one at a time)
-  toast: { id: number; message: string } | null;
-  showToast: (message: string) => void;
+  toast: { id: number; message: string; action?: ToastAction } | null;
+  showToast: (message: string, action?: ToastAction) => void;
   dismissToast: () => void;
 
   // UI State
@@ -297,6 +312,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   pendingFavorites: new Map<number, boolean>(),
   channelLoad: { live: 'loading', library: 'loading' },
   pendingEpgKeys: null,
+  playlistRefreshes: 0,
   setChannels: (channels) => {
     // Supersedes a load in flight (refresh flows and Setup)
     channelLoadToken++;
@@ -440,6 +456,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   // Content Type Filter
   contentTypeFilter: 'live',
   setContentTypeFilter: (filter) => set({ contentTypeFilter: filter, categoryFilter: null }),
+  requestedSection: null,
+  requestSection: (section) => set({ requestedSection: section }),
 
   // TMDB status
   tmdbStatus: null,
@@ -524,7 +542,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   setSelectedSeason: (seasonNumber) => set({ selectedSeason: seasonNumber }),
 
   toast: null,
-  showToast: (message) => set({ toast: { id: Date.now(), message } }),
+  showToast: (message, action) => set({ toast: { id: Date.now(), message, action } }),
   dismissToast: () => set({ toast: null }),
 
   // UI State

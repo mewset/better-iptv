@@ -13,10 +13,14 @@ import {
   type FeaturedTitle,
   type CategoryGroups,
   type TmdbCard,
+  type TitleHit,
   type TmdbDetails,
+  type SaveTitle,
+  type WatchLaterItem,
 } from '../lib/tauri';
 import { CategoryBar } from './CategoryBar';
 import { SearchTypeTabs, SEARCH_TYPES, type SearchType } from './SearchTypeTabs';
+import { TmdbResults, hitItem } from './TmdbResults';
 import { TitleSortMenu } from './TitleSortMenu';
 import { GuideView } from './GuideView';
 import { ChannelGridPlaceholder } from './ChannelGridPlaceholder';
@@ -24,6 +28,7 @@ import { ChannelLoadError } from './ChannelLoadError';
 import { sectionLoadStatus } from '../lib/channelLoad';
 import { lookAheadChannels } from '../lib/gridLookahead';
 import { HomeView } from './HomeView';
+import { WatchLaterView, type WatchLaterHandle } from './WatchLaterView';
 import { ChannelCard } from './ChannelCard';
 import { PosterCard } from './PosterCard';
 import { MoviesHero } from './MoviesHero';
@@ -33,6 +38,7 @@ import { Rail } from './Rail';
 import { TopBar } from './TopBar';
 import { Search, Star } from 'lucide-react';
 import DetailView from './DetailView';
+import { MissingTitleView } from './MissingTitleView';
 import Settings, { type SettingsHandle } from './Settings';
 import PinEntryModal from './modals/PinEntryModal';
 import ConfirmationModal from './modals/ConfirmationModal';
@@ -45,12 +51,22 @@ import { dockQueue, queueFrom } from '../lib/seriesQueue';
 import { cleanEpisodeTitle } from '../lib/episodeTitle';
 import { finaleOf, nextUp } from '../lib/watchProgress';
 import { useProgressStore } from '../stores/progress-store';
+import { reloadWatchLater, useWatchLaterStore } from '../stores/watch-later-store';
 import { logger } from '../lib/logger';
 import { reloadAfterPlaylistRefresh } from '../lib/afterPlaylistRefresh';
 import { useResponsiveGrid, getGridClasses } from '../hooks/useResponsiveGrid';
 import { guideAnswered, nowNextFor, useNowNext } from '../hooks/useNowNext';
 import { useNow } from '../hooks/useNow';
 import { startEpgEvents } from '../lib/epgEvents';
+import { startWatchLaterEvents } from '../lib/watchLaterEvents';
+import {
+  neighbourOf,
+  readyTitles,
+  rowsById,
+  rowsUnderOtherNames,
+  savedVersionIds,
+  type ReadyTitle,
+} from '../lib/watchLater';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { useGridKeyboardNav } from '../hooks/useGridKeyboardNav';
 import { useChannelPlayback } from '../hooks/useChannelPlayback';
@@ -60,6 +76,8 @@ import { useChannelFilter } from '../hooks/useChannelFilter';
 import { useTitleRatings } from '../hooks/useTitleRatings';
 import { useUpdateCheck } from '../hooks/useUpdateCheck';
 import { useTmdbCards } from '../hooks/useTmdbCards';
+import { useTitleNav } from '../hooks/useTitleNav';
+import { useTmdbTitleSearch } from '../hooks/useTmdbTitleSearch';
 import { useHomeRows } from '../hooks/useHomeRows';
 import type { HomeHeroItem, HomePickView, HomeRailSpec } from './HomeView';
 import { greeting } from '../lib/greeting';
@@ -73,13 +91,14 @@ const SECTION_TITLES: Record<Section, string> = {
   vod: 'Movies',
   series: 'Series',
   favorites: 'Favorites',
+  later: 'Watch later',
   guide: 'TV Guide',
 };
 
 /** A Home genre row with fewer titles than this after parental filtering is dropped. */
 const HOME_MIN_TITLES = 3;
-/** Home's favourite rows show this many at most: they are not virtualised. */
-const HOME_FAVOURITES_MAX = 24;
+/** Home's favourite and Watch later rows show this many at most: they are not virtualised. */
+const HOME_ROW_MAX = 24;
 /** Titles the Home banner rotates through, the day's pick included. */
 const HOME_HERO_MAX = 10;
 /** The date beside Home's greeting in the top bar: "Sunday, 15 November". */
@@ -105,8 +124,9 @@ const SECTION_COUNT_NOUNS: Record<Exclude<Section, 'guide' | 'home'>, [string, s
   vod: ['title', 'titles'],
   series: ['series', 'series'],
   favorites: ['favorite', 'favorites'],
+  later: ['title', 'titles'],
 };
-const RESULT_NOUNS: [string, string] = ['result', 'results'];
+const RESULT_NOUNS: [string, string] = ['result in your library', 'results in your library'];
 
 function countLabel(n: number, [one, many]: [string, string]): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -126,6 +146,26 @@ function guideSubtitle(now: number): string {
 const NO_FEATURED: FeaturedTitle[] = [];
 /** The same for Home's rows. */
 const NO_CHANNELS: Channel[] = [];
+/** The same for the Watch later page. */
+const NO_READY: ReadyTitle[] = [];
+const NO_WAITING: WatchLaterItem[] = [];
+/** The same for the search. */
+const NO_HITS: TitleHit[] = [];
+/** The line a poster's title takes under it; a second line is measured. */
+const POSTER_TITLE_HEIGHT = 22;
+/** Which title a saved one or a TMDB hit is: films and series have ids of their own. */
+const tmdbKey = (title: { content_type: string; tmdb_id: number | null }) =>
+  `${title.content_type}:${title.tmdb_id}`;
+/** A title outside the library whose page is open. */
+type MissingTitle = SaveTitle & { poster_url: string | null };
+const isMissing = (title: Channel | MissingTitle): title is MissingTitle => 'tmdb_id' in title;
+/** The saved title a page stands for, as the list has it now. */
+const savedItemOf = (title: Channel | MissingTitle): WatchLaterItem | undefined => {
+  const { items, byChannel } = useWatchLaterStore.getState();
+  return isMissing(title)
+    ? items.find((i) => tmdbKey(i) === tmdbKey(title))
+    : byChannel.get(title.id);
+};
 
 /**
  * How long a search waits after a key. Normally just over a frame: the letter
@@ -167,30 +207,6 @@ export default function MainScreen() {
   // time (SearchTypeTabs) so each gets its own card: posters for Movies and
   // Series, channel cards for Live TV. The guide keeps its own live search.
   const searching = trimmedQuery !== '' && contentTypeFilter !== 'guide';
-  const searchCounts = useMemo(() => {
-    const counts: Record<SearchType, number> = { vod: 0, series: 0, live: 0 };
-    if (!searching) return counts;
-    for (const c of searchResults) counts[c.content_type] += 1;
-    return counts;
-  }, [searching, searchResults]);
-  const [chosenSearchType, setChosenSearchType] = useState<SearchType | null>(null);
-  useEffect(() => {
-    if (!searching) setChosenSearchType(null);
-  }, [searching]);
-  // The chosen tab while it has results; else the section's own type; else
-  // the type with the most results.
-  const searchType = useMemo((): SearchType => {
-    if (chosenSearchType && searchCounts[chosenSearchType] > 0) return chosenSearchType;
-    const own = SEARCH_TYPES.find((t) => t.type === contentTypeFilter)?.type;
-    if (own && searchCounts[own] > 0) return own;
-    return SEARCH_TYPES.reduce((best, t) =>
-      searchCounts[t.type] > searchCounts[best.type] ? t : best
-    ).type;
-  }, [chosenSearchType, searchCounts, contentTypeFilter]);
-  const filteredChannels = useMemo(
-    () => (searching ? searchResults.filter((c) => c.content_type === searchType) : searchResults),
-    [searching, searchResults, searchType]
-  );
   // "Highest rated" ranks by TMDB's vote-weighted rating and shows the votes;
   // a title TMDB only knows the year of has none to show
   const titleRatings = usePlayerStore((s) => s.titleRatings);
@@ -215,6 +231,113 @@ export default function MainScreen() {
   const parentalAutoDetect = usePlayerStore((s) => s.parentalAutoDetect);
   const parentalVisibility = usePlayerStore((s) => s.parentalVisibility);
   const loadParentalSettings = usePlayerStore((s) => s.loadParentalSettings);
+  const homeParental = useMemo(
+    () => ({
+      enabled: parentalEnabled,
+      autoDetect: parentalAutoDetect,
+      blockedIds: blockedChannelIds,
+      blockedCategories,
+      unlocked: parentalUnlocked,
+    }),
+    [parentalEnabled, parentalAutoDetect, blockedChannelIds, blockedCategories, parentalUnlocked]
+  );
+  const channelLoad = usePlayerStore((s) => s.channelLoad);
+  const retryChannels = usePlayerStore((s) => s.retryChannels);
+  const loadStatus = sectionLoadStatus(contentTypeFilter, trimmedQuery !== '', channelLoad);
+  const allChannels = usePlayerStore((s) => s.channels);
+
+  // What TMDB adds to a search. A title the library has under another name
+  // joins the results, at their end so that no card moves; the others are
+  // listed below them. The library itself is searched once per query and gone
+  // through once per answer, never per render.
+  const searchable =
+    contentTypeFilter !== 'guide' &&
+    sectionLoadStatus(contentTypeFilter, true, channelLoad) === 'loaded';
+  const tmdbSearch = useTmdbTitleSearch(
+    searchable ? searchQuery : '',
+    currentPlaylist?.id ?? null,
+    searching ? trimmedQuery : ''
+  );
+  const tmdbHits = useMemo(
+    () => [...tmdbSearch.movies, ...tmdbSearch.series].filter((h) => !isAdultContent(h.title)),
+    [tmdbSearch.movies, tmdbSearch.series]
+  );
+  const missingHits = useMemo(() => tmdbHits.filter((h) => h.channel_ids.length === 0), [tmdbHits]);
+  const joinedRows = useMemo(() => {
+    const isBlocked = (c: Channel) => shouldBlockChannel(c, homeParental);
+    const rows = rowsUnderOtherNames(
+      tmdbHits,
+      searchResults,
+      allChannels,
+      (c) =>
+        (!categoryFilter || c.group_name === categoryFilter) &&
+        !(parentalVisibility === 'hide' && isBlocked(c)),
+      isBlocked
+    );
+    // Mostly none: the same array then, and nothing below is worked out again
+    return rows.length > 0 ? rows : NO_CHANNELS;
+  }, [tmdbHits, searchResults, allChannels, categoryFilter, homeParental, parentalVisibility]);
+
+  const [chosenSearchType, setChosenSearchType] = useState<SearchType | null>(null);
+  useEffect(() => {
+    if (!searching) setChosenSearchType(null);
+  }, [searching]);
+  /** What the library's own search found; `searchCounts` adds the joined rows. */
+  const foundCounts = useMemo(() => {
+    const counts: Record<SearchType, number> = { vod: 0, series: 0, live: 0 };
+    if (!searching) return counts;
+    for (const c of searchResults) counts[c.content_type] += 1;
+    return counts;
+  }, [searching, searchResults]);
+  const searchCounts = useMemo(() => {
+    const counts = { ...foundCounts };
+    for (const c of joinedRows) counts[c.content_type] += 1;
+    return counts;
+  }, [foundCounts, joinedRows]);
+  // A tab chosen for TMDB's titles stays while TMDB is asked about the next query
+  const asking = tmdbSearch.status === 'loading';
+  const tmdbTypes = useMemo(() => {
+    const types = new Set<SearchType>(missingHits.map((h) => h.content_type));
+    if (asking && chosenSearchType && chosenSearchType !== 'live') types.add(chosenSearchType);
+    return types;
+  }, [missingHits, asking, chosenSearchType]);
+  // The chosen tab while it has results; else the section's own type; else
+  // the type with the most results. TMDB, which answers later, has no say in
+  // that: only when the library found nothing at all does it choose.
+  const searchType = useMemo((): SearchType => {
+    const has = (type: SearchType) => searchCounts[type] > 0 || tmdbTypes.has(type);
+    if (chosenSearchType && has(chosenSearchType)) return chosenSearchType;
+    const own = SEARCH_TYPES.find((t) => t.type === contentTypeFilter)?.type;
+    if (own && foundCounts[own] > 0) return own;
+    const most = SEARCH_TYPES.reduce((best, t) =>
+      foundCounts[t.type] > foundCounts[best.type] ? t : best
+    ).type;
+    if (foundCounts[most] > 0) return most;
+    return SEARCH_TYPES.find((t) => has(t.type))?.type ?? 'vod';
+  }, [chosenSearchType, searchCounts, foundCounts, tmdbTypes, contentTypeFilter]);
+  const filteredChannels = useMemo(() => {
+    if (!searching) return searchResults;
+    const found = searchResults.filter((c) => c.content_type === searchType);
+    const joined = joinedRows.filter((c) => c.content_type === searchType);
+    return joined.length > 0 ? [...found, ...joined] : found;
+  }, [searching, searchResults, joinedRows, searchType]);
+  // TMDB has no channels. That it did not answer is about the whole search,
+  // though, and is said under every tab.
+  const posterResults = searching && searchType !== 'live';
+  const tmdbFailed = tmdbSearch.status === 'error';
+  const shownHits = useMemo(
+    () => (posterResults ? missingHits.filter((h) => h.content_type === searchType) : NO_HITS),
+    [posterResults, missingHits, searchType]
+  );
+  // "No matches" waits for TMDB's answer. Without library results the section
+  // below speaks alone, except in a category: the way to search the rest of
+  // the library is offered whatever TMDB does.
+  const unanswered = searching && (asking || tmdbFailed);
+  const leftToTmdb =
+    searching &&
+    filteredChannels.length === 0 &&
+    !categoryFilter &&
+    (unanswered || shownHits.length > 0);
 
   // TMDB status drives the Home gate: feature on, own key, background scan on.
   // The first status comes from the store (App fetched it during boot); this
@@ -252,6 +375,8 @@ export default function MainScreen() {
 
   // The movie or series open in the detail view.
   const [detailChannel, setDetailChannel] = useState<Channel | null>(null);
+  // Or the title the library does not have; never both.
+  const [missingTitle, setMissingTitle] = useState<MissingTitle | null>(null);
   // The profile the title was opened under. A title belongs to one
   // provider: after a profile switch its id means nothing to the new one.
   const [detailPlaylistId, setDetailPlaylistId] = useState<number | null>(null);
@@ -277,6 +402,20 @@ export default function MainScreen() {
   const [pendingChannel, setPendingChannel] = useState<Channel | null>(null);
   // True when the PIN was asked for opening the detail view, not for playing.
   const [pendingOpen, setPendingOpen] = useState(false);
+  // The Watch later page: how to focus it again, and where it was scrolled
+  // to, while a title covers it.
+  const laterRef = useRef<WatchLaterHandle>(null);
+  const laterScrollTop = useRef(0);
+  // The saved titles of its two parts as they are listed now, and what to
+  // return to from the page that is open: the title, and its part of the
+  // list as it was then, for when the title has left it.
+  const laterParts = useRef<number[][]>([]);
+  const openedRef = useRef<{
+    title: Channel | MissingTitle;
+    section: Section;
+    laterId: number | null;
+    laterPart: number[];
+  } | null>(null);
   const parentRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<globalThis.HTMLInputElement>(null);
   const [showStalePrompt, setShowStalePrompt] = useState(false);
@@ -292,13 +431,10 @@ export default function MainScreen() {
     ? searchType === 'live'
       ? 'live'
       : 'poster'
-    : contentTypeFilter === 'vod' || contentTypeFilter === 'series'
+    : contentTypeFilter === 'vod' || contentTypeFilter === 'series' || contentTypeFilter === 'later'
       ? 'poster'
       : 'live';
   const { columns, estimatedRowHeight, windowRows } = useResponsiveGrid(kind);
-  const channelLoad = usePlayerStore((s) => s.channelLoad);
-  const retryChannels = usePlayerStore((s) => s.retryChannels);
-  const loadStatus = sectionLoadStatus(contentTypeFilter, trimmedQuery !== '', channelLoad);
 
   // Boot (App.tsx) normally has the settings in before this mounts; this covers the
   // first-run Setup path, a remount, and a boot load that failed (which leaves the
@@ -392,16 +528,6 @@ export default function MainScreen() {
   // Same rule as the hero: `isAdultContent` regardless of the parental
   // settings, plus the parental block. The backend sends twelve per row; a
   // row under three is dropped.
-  const homeParental = useMemo(
-    () => ({
-      enabled: parentalEnabled,
-      autoDetect: parentalAutoDetect,
-      blockedIds: blockedChannelIds,
-      blockedCategories,
-      unlocked: parentalUnlocked,
-    }),
-    [parentalEnabled, parentalAutoDetect, blockedChannelIds, blockedCategories, parentalUnlocked]
-  );
   const homeVisibleRows = useMemo(() => {
     return homeRows
       .map((row) => ({
@@ -491,6 +617,70 @@ export default function MainScreen() {
     }
     return hero;
   }, [homeOn, homePickView, homeFeatured, vodChannels, seriesChannels, homeSafe]);
+  // Watch later: what the library has of the saved titles. The library is
+  // gone through once per change of either, and only for the rows they name.
+  const laterItems = useWatchLaterStore((s) => s.items);
+  const laterByChannel = useWatchLaterStore((s) => s.byChannel);
+  const laterRead = useWatchLaterStore((s) => s.loaded);
+  const laterFailed = useWatchLaterStore((s) => s.failed);
+  const toggleWatchLater = useWatchLaterStore((s) => s.toggleChannel);
+  const removeFromLater = useWatchLaterStore((s) => s.remove);
+  const laterRows = useMemo(
+    () => rowsById(laterByChannel, allChannels),
+    [laterByChannel, allChannels]
+  );
+  const savedForLaterIds = useMemo(
+    () => savedVersionIds(laterItems, laterRows),
+    [laterItems, laterRows]
+  );
+  const homeLater = useMemo(
+    () =>
+      homeOn
+        ? readyTitles(laterItems, laterRows, (c) => !homeSafe(c))
+            .filter((t) => !t.blocked)
+            .slice(0, HOME_ROW_MAX)
+            .map((t) => t.channel)
+        : NO_CHANNELS,
+    [homeOn, laterItems, laterRows, homeSafe]
+  );
+  // The page: a title whose every version is blocked is left out in hide
+  // mode, and drawn like in Movies otherwise. A waiting title has no card
+  // that could be locked, only a name to judge it by: a blocked one is left out.
+  const laterOn = contentTypeFilter === 'later';
+  const laterReady = useMemo(() => {
+    if (!laterOn) return NO_READY;
+    const ready = readyTitles(laterItems, laterRows, (c) => shouldBlockChannel(c, homeParental));
+    return parentalVisibility === 'hide' ? ready.filter((t) => !t.blocked) : ready;
+  }, [laterOn, laterItems, laterRows, homeParental, parentalVisibility]);
+  const laterWaiting = useMemo(
+    () =>
+      laterOn
+        ? laterItems.filter(
+            (i) =>
+              i.channel_ids.length === 0 &&
+              !shouldBlockChannel({ id: 0, name: i.title }, homeParental)
+          )
+        : NO_WAITING,
+    [laterOn, laterItems, homeParental]
+  );
+  useEffect(() => {
+    laterParts.current = [laterReady.map((t) => t.item.id), laterWaiting.map((i) => i.id)];
+  }, [laterReady, laterWaiting]);
+  // Rows the backend knows and `channels` does not have yet are on their way:
+  // with nothing else to show the page is loading, not empty.
+  const laterStatus =
+    loadStatus !== 'loaded'
+      ? loadStatus
+      : laterFailed
+        ? 'error'
+        : !laterRead ||
+            (laterReady.length + laterWaiting.length === 0 &&
+              laterItems.some(
+                (i) => i.channel_ids.length > 0 && !i.channel_ids.some((id) => laterRows.has(id))
+              ))
+          ? 'loading'
+          : 'loaded';
+
   const homeRails = useMemo((): HomeRailSpec[] => {
     if (!homeOn) return [];
     const live: Channel[] = [];
@@ -498,7 +688,7 @@ export default function MainScreen() {
     for (const c of favoriteChannels) {
       if (!homeSafe(c)) continue;
       const list = c.content_type === 'live' ? live : titles;
-      if (list.length < HOME_FAVOURITES_MAX) list.push(c);
+      if (list.length < HOME_ROW_MAX) list.push(c);
     }
     return [
       {
@@ -508,6 +698,7 @@ export default function MainScreen() {
         kind: 'live',
         items: live,
       },
+      { key: 'later', title: SECTION_TITLES.later, kind: 'poster', items: homeLater },
       { key: 'favourites', title: 'Your favourites', kind: 'poster', items: titles },
       // The day's genre rows, grouped under one heading
       ...homeVisibleRows.map((row): HomeRailSpec => ({
@@ -518,8 +709,8 @@ export default function MainScreen() {
         group: { title: "Today's genres", subtitle: 'A new set every day' },
       })),
     ];
-  }, [homeOn, favoriteChannels, homeSafe, homeVisibleRows]);
-  // The genre rows come with their cards; the favourites ask for theirs.
+  }, [homeOn, favoriteChannels, homeLater, homeSafe, homeVisibleRows]);
+  // The genre rows come with their cards; the others ask for theirs.
   const homeRowCards = useMemo(() => {
     const cards = new Map<number, TmdbCard>();
     for (const row of homeVisibleRows)
@@ -531,7 +722,10 @@ export default function MainScreen() {
     [homeRails]
   );
   const homeCardIds = useMemo(
-    () => (homeRails.find((r) => r.key === 'favourites')?.items ?? NO_CHANNELS).map((c) => c.id),
+    () =>
+      homeRails
+        .filter((r) => r.key === 'later' || r.key === 'favourites')
+        .flatMap((r) => r.items.map((c) => c.id)),
     [homeRails]
   );
   // The banner's titles for the section: TMDB's trending today, then popular
@@ -652,7 +846,10 @@ export default function MainScreen() {
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => parentRef.current,
-    estimateSize: (index) => (showHero && index === 0 ? 340 + 20 : estimatedRowHeight),
+    estimateSize: (index) =>
+      showHero && index === 0
+        ? 340 + 20
+        : estimatedRowHeight + (posterResults ? POSTER_TITLE_HEIGHT : 0),
     // One row above and below the view: every mounted card costs render and layout time on
     // the first frame and on every list switch. The guide and TMDB look-ahead is separate
     // (LOOKAHEAD_ROWS), so this only has to cover scrolling.
@@ -668,7 +865,9 @@ export default function MainScreen() {
   // sizes no longer apply. Force a remeasure so the new kind's rows don't
   // inherit the previous kind's cached heights. Showing/hiding the hero shifts
   // every card row's index by one, which needs the same remeasure.
-  useEffect(() => {
+  // Before paint: the browser reports the new rows' real heights right after
+  // layout, and a later `measure()` would throw those away for good.
+  useLayoutEffect(() => {
     rowVirtualizer.measure();
   }, [kind, columns, showHero, rowVirtualizer]);
 
@@ -708,6 +907,7 @@ export default function MainScreen() {
 
   // Guide events feed the epg store for every view below; one listener each.
   useEffect(() => startEpgEvents(), []);
+  useEffect(() => startWatchLaterEvents(), []);
   // Now/next for the live cards in view. The playing channel always rides
   // along so the dock stays fresh, also in sections without a grid; a card
   // and the dock of one channel read the same entry.
@@ -723,21 +923,47 @@ export default function MainScreen() {
   // both sections so the banner is warm before its section opens. Live rows
   // never do.
   const visibleCardIds = useMemo(() => {
-    const ids: number[] = [...heroWarmupIds, ...homeCardIds];
+    const ids: number[] = [
+      ...heroWarmupIds,
+      ...homeCardIds,
+      ...laterReady.map((t) => t.channel.id),
+    ];
     for (const c of visibleChannels) {
       // Live rows (search results, Favorites) still hold movies and series.
       if (kind === 'poster' || c.content_type !== 'live') ids.push(c.id);
     }
     return ids;
-  }, [kind, heroWarmupIds, homeCardIds, visibleChannels]);
+  }, [kind, heroWarmupIds, homeCardIds, laterReady, visibleChannels]);
   useTmdbCards(visibleCardIds);
 
-  const openDetail = useCallback((channel: Channel) => {
-    setDetailChannel(channel);
+  /** Every way into a title's page comes through here, so Back knows which card to return to. */
+  const openDetail = useCallback((title: Channel | MissingTitle) => {
+    const laterId = savedItemOf(title)?.id ?? null;
+    openedRef.current = {
+      title,
+      section: usePlayerStore.getState().contentTypeFilter,
+      laterId,
+      laterPart: laterParts.current.find((ids) => laterId !== null && ids.includes(laterId)) ?? [],
+    };
+    setDetailChannel(isMissing(title) ? null : title);
+    setMissingTitle(isMissing(title) ? title : null);
     setDetailPlaylistId(usePlayerStore.getState().currentPlaylist?.id ?? null);
     setMatchOverride(null);
     setView('detail');
   }, []);
+  // A saved title TMDB never matched, whose row has left the library, has no
+  // page: a search shows what there is by that name.
+  const openWaiting = useCallback(
+    (item: WatchLaterItem) => {
+      if (item.tmdb_id !== null) {
+        openDetail({ ...item, tmdb_id: item.tmdb_id });
+        return;
+      }
+      setSearchQuery(item.title);
+      searchInputRef.current?.focus();
+    },
+    [openDetail, setSearchQuery]
+  );
 
   // Poster click: parental check, then the detail view (movies and series).
   const handleOpenTitle = useCallback(
@@ -1006,9 +1232,20 @@ export default function MainScreen() {
     onActivate: kind === 'poster' ? handleOpenTitle : handleActivateChannel,
     scrollToIndex: scrollToCard,
   });
+  // After the library's, which goes first when an arrow finds nothing focused
+  const hitItems = useMemo(() => shownHits.map(hitItem), [shownHits]);
+  const hitNav = useTitleNav({
+    items: hitItems,
+    grid: { columns, windowRows },
+    scrollerRef: parentRef,
+    onActivate: ({ hit }) => openDetail(hit),
+    listKey,
+    name: 'tmdb',
+  });
 
   const closeDetail = useCallback(() => {
     setDetailChannel(null);
+    setMissingTitle(null);
     setDetailPlaylistId(null);
     setMatchOverride(null);
     setView('browse');
@@ -1029,13 +1266,56 @@ export default function MainScreen() {
       window.removeEventListener('pointerdown', onPointer, true);
     };
   }, []);
+  // The card is the one the page was opened from, or the one that stands for
+  // the title now: it may have been taken off the list or have arrived in the
+  // library meanwhile.
   const focusGrid = gridNav.focus;
+  const focusHits = hitNav.focus;
+  const tmdbResultsRef = useRef<HTMLDivElement>(null);
+  const focusOpened = (showRing: boolean) => {
+    const opened = openedRef.current;
+    if (!opened) return;
+    const { title, section, laterId, laterPart } = opened;
+    if (laterRef.current) {
+      const listed = new Set(laterParts.current.flat());
+      const now = savedItemOf(title)?.id ?? laterId;
+      const target =
+        now === null || listed.has(now)
+          ? now
+          : neighbourOf(laterId ?? now, laterPart, (id) => listed.has(id));
+      laterRef.current.focus(showRing, target);
+      return;
+    }
+    if (section !== contentTypeFilter) {
+      // Closed by going elsewhere: that list starts at its top
+      focusGrid(showRing);
+      return;
+    }
+    const isTitle = (hit: TitleHit) => isMissing(title) && tmdbKey(hit) === tmdbKey(title);
+    const hitIndex = shownHits.findIndex(isTitle);
+    if (hitIndex !== -1) {
+      focusHits(showRing, hitIndex);
+      return;
+    }
+    const rowIds = isMissing(title) ? (tmdbHits.find(isTitle)?.channel_ids ?? []) : [title.id];
+    if (filteredChannels.length > 0) {
+      const index = filteredChannels.findIndex((c) => rowIds.includes(c.id));
+      focusGrid(showRing, index === -1 ? undefined : index);
+    } else if (shownHits.length > 0) {
+      focusHits(showRing);
+    } else {
+      // TMDB is being asked again, and there is no card to return to
+      tmdbResultsRef.current?.focus({ preventScroll: true });
+    }
+  };
   const detailWasOpenRef = useRef(false);
   useEffect(() => {
     const open = view === 'detail';
-    if (detailWasOpenRef.current && !open) focusGrid(lastInputRef.current === 'keyboard');
+    if (detailWasOpenRef.current && !open) focusOpened(lastInputRef.current === 'keyboard');
     detailWasOpenRef.current = open;
-  }, [view, focusGrid]);
+    // Only when a page closes, with what is on screen then
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
 
   const handleFixMatch = useCallback((channel: Channel, details: TmdbDetails) => {
     setMatchTarget({ channel, query: details.title ?? channel.name });
@@ -1054,12 +1334,13 @@ export default function MainScreen() {
   );
 
   // A profile switch closes the detail view. The render below already
-  // hides DetailView the moment the profiles differ, so it unmounts before
+  // hides the page the moment the profiles differ, so it unmounts before
   // its load effect could run with the new profile; this effect then resets
   // the state so the view is really back to browse.
   const currentPlaylistId = currentPlaylist?.id ?? null;
+  const pageTitle = detailChannel?.name ?? missingTitle?.title ?? null;
   const detailOpen =
-    view === 'detail' && detailChannel !== null && detailPlaylistId === currentPlaylistId;
+    view === 'detail' && pageTitle !== null && detailPlaylistId === currentPlaylistId;
   useEffect(() => {
     if (view === 'detail' && detailPlaylistId !== currentPlaylistId) closeDetail();
   }, [view, detailPlaylistId, currentPlaylistId, closeDetail]);
@@ -1098,6 +1379,60 @@ export default function MainScreen() {
     if (contentTypeFilter !== 'home') homeScrollTop.current = 0;
   }, [contentTypeFilter]);
 
+  // Watch later is read again when it opens. Leaving the section is what
+  // makes its titles no longer "New": a title, Settings and a search only
+  // cover it. The scroll position is kept as Home's is.
+  const lastSection = useRef(contentTypeFilter);
+  useEffect(() => {
+    const from = lastSection.current;
+    lastSection.current = contentTypeFilter;
+    if (contentTypeFilter === 'later') void reloadWatchLater();
+    else if (from === 'later') void useWatchLaterStore.getState().markSeen();
+  }, [contentTypeFilter]);
+  useEffect(() => {
+    laterScrollTop.current = 0;
+  }, [contentTypeFilter, currentPlaylistId]);
+
+  // The bookmark on a card that stands for a saved title (the page, Home's
+  // row): it removes that title, whichever version of it the card opens. One
+  // handler for every card, so a poster renders only when its title changes.
+  const removeLaterTitle = useCallback(
+    (channel: Channel) => {
+      const item = useWatchLaterStore.getState().byChannel.get(channel.id);
+      if (item) void removeFromLater(item);
+    },
+    [removeFromLater]
+  );
+
+  // TMDB's titles below the search results. The backend keeps the ids of
+  // saved titles current, so a corrected match shows here too.
+  const savedTmdbTitles = useMemo(
+    () => new Map(laterItems.filter((i) => i.tmdb_id !== null).map((i) => [tmdbKey(i), i])),
+    [laterItems]
+  );
+  const isSavedTitle = useCallback(
+    (title: SaveTitle) => savedTmdbTitles.has(tmdbKey(title)),
+    [savedTmdbTitles]
+  );
+  const saveForLater = useWatchLaterStore((s) => s.saveTitle);
+  const toggleTitle = useCallback(
+    (title: SaveTitle) => {
+      const item = savedTmdbTitles.get(tmdbKey(title));
+      void (item ? removeFromLater(item) : saveForLater(title));
+    },
+    [savedTmdbTitles, removeFromLater, saveForLater]
+  );
+  const showTmdbResults = useCallback(() => {
+    tmdbResultsRef.current?.scrollIntoView({ block: 'start' });
+    focusHits(true, 0);
+  }, [focusHits]);
+  // The button goes while TMDB is asked; the focus stays where it was
+  const retryTmdb = tmdbSearch.retry;
+  const askTmdbAgain = useCallback(() => {
+    tmdbResultsRef.current?.focus({ preventScroll: true });
+    retryTmdb();
+  }, [retryTmdb]);
+
   // The search box is part of browsing, Home included: a search there shows
   // its results in Home's place, and emptying it brings Home back.
   const searchShown = view === 'browse';
@@ -1122,6 +1457,14 @@ export default function MainScreen() {
       }),
     [leaveSettingsThen, handleSection, setSearchQuery]
   );
+
+  const requestedSection = usePlayerStore((s) => s.requestedSection);
+  const requestSection = usePlayerStore((s) => s.requestSection);
+  useEffect(() => {
+    if (requestedSection === null) return;
+    requestSection(null);
+    handleRailSection(requestedSection);
+  }, [requestedSection, requestSection, handleRailSection]);
 
   const openSettings = useCallback((tab = 'general') => {
     setSettingsTab(tab);
@@ -1208,7 +1551,7 @@ export default function MainScreen() {
           ? // No count until the list is whole; the nbsp keeps the line's height
             '\u00A0'
           : countLabel(
-              searching ? searchResults.length : filteredChannels.length,
+              searching ? searchResults.length + joinedRows.length : filteredChannels.length,
               trimmedQuery || contentTypeFilter === 'home'
                 ? RESULT_NOUNS
                 : SECTION_COUNT_NOUNS[contentTypeFilter]
@@ -1220,6 +1563,15 @@ export default function MainScreen() {
     title = greeting(date);
     subtitle = HOME_DATE.format(date);
   }
+  if (laterOn && !searching && laterStatus === 'loaded') {
+    const saved = laterReady.length + laterWaiting.length;
+    subtitle =
+      saved === 0
+        ? ''
+        : `${countLabel(saved, SECTION_COUNT_NOUNS.later)} · ${laterReady.length.toLocaleString()} ready to watch`;
+  } else if (laterOn && !searching) {
+    subtitle = '\u00A0';
+  }
   // A search spans every section, so it is titled as one, not after the
   // section it was started from; the tabs below split it by type.
   if (searching && contentTypeFilter !== 'home') {
@@ -1229,8 +1581,8 @@ export default function MainScreen() {
   if (view === 'settings') {
     title = 'Settings';
     subtitle = 'Ctrl+1–7 switches sections';
-  } else if (detailOpen && detailChannel) {
-    subtitle = detailChannel.name;
+  } else if (detailOpen) {
+    subtitle = pageTitle;
   }
 
   return (
@@ -1284,22 +1636,34 @@ export default function MainScreen() {
             onPlay={handlePlayChannel}
             onPlayEpisode={handlePlayEpisode}
             onToggleFavorite={toggleChannelFavorite}
+            savedForLater={savedForLaterIds.has(detailChannel.id)}
+            onToggleWatchLater={toggleWatchLater}
             isPlaying={isPlaying && currentChannel?.id === detailChannel.id}
             onFixMatch={handleFixMatch}
             onDetails={handleDetails}
             detailsOverride={matchOverride}
           />
+        ) : detailOpen && missingTitle ? (
+          <MissingTitleView
+            key={tmdbKey(missingTitle)}
+            title={missingTitle}
+            saved={isSavedTitle(missingTitle)}
+            onToggle={() => toggleTitle(missingTitle)}
+            onBack={closeDetail}
+          />
         ) : contentTypeFilter === 'home' && trimmedQuery === '' ? (
           <HomeView
             hero={homeHero}
             rails={homeRails}
-            renderPoster={(channel) => (
+            renderPoster={(channel, rail) => (
               <PosterCard
                 channel={channel}
                 onOpen={handleOpenTitle}
                 onPlay={handlePlayChannel}
                 tmdb={tmdbCards.get(channel.id) ?? homeRowCards.get(channel.id)}
                 onToggleFavorite={toggleChannelFavorite}
+                savedForLater={rail.key === 'later' || savedForLaterIds.has(channel.id)}
+                onToggleWatchLater={rail.key === 'later' ? removeLaterTitle : toggleWatchLater}
                 // Home leaves blocked titles out altogether
                 isBlocked={false}
                 parentalVisibility={parentalVisibility}
@@ -1324,6 +1688,47 @@ export default function MainScreen() {
             progress={homeProgress ?? tmdbStatus?.background_progress ?? null}
             scrollTopRef={homeScrollTop}
           />
+        ) : laterOn && !searching ? (
+          laterStatus === 'loaded' ? (
+            <WatchLaterView
+              ready={laterReady}
+              waiting={laterWaiting}
+              renderReady={({ item, channel, blocked }) => (
+                <PosterCard
+                  channel={channel}
+                  title={item.title}
+                  onOpen={handleOpenTitle}
+                  onPlay={handlePlayChannel}
+                  tmdb={tmdbCards.get(channel.id)}
+                  isNew={item.state === 'new'}
+                  savedForLater
+                  onToggleWatchLater={removeLaterTitle}
+                  isBlocked={blocked}
+                  parentalVisibility={parentalVisibility}
+                />
+              )}
+              onOpenReady={handleOpenTitle}
+              onOpenMissing={openWaiting}
+              onRemove={removeFromLater}
+              onSearch={() => searchInputRef.current?.focus()}
+              findsMissing={tmdbStatus?.enabled ?? false}
+              handleRef={laterRef}
+              scrollTopRef={laterScrollTop}
+            />
+          ) : (
+            <div className="flex-1 overflow-y-auto px-10 pb-32 pt-6">
+              {laterStatus === 'loading' ? (
+                <ChannelGridPlaceholder kind={kind} columns={columns} rows={windowRows} />
+              ) : loadStatus === 'loaded' ? (
+                <ChannelLoadError
+                  message="Couldn't load Watch later."
+                  onRetry={() => void reloadWatchLater()}
+                />
+              ) : (
+                <ChannelLoadError onRetry={retryChannels} />
+              )}
+            </div>
+          )
         ) : contentTypeFilter === 'guide' ? (
           <GuideView
             channels={filteredChannels}
@@ -1344,6 +1749,9 @@ export default function MainScreen() {
                   counts={searchCounts}
                   active={searchType}
                   onSelect={setChosenSearchType}
+                  alsoShow={tmdbTypes}
+                  more={filteredChannels.length > 0 ? shownHits.length : 0}
+                  onShowMore={showTmdbResults}
                 />
               ) : (
                 <>
@@ -1363,7 +1771,9 @@ export default function MainScreen() {
             {/* Channel list with virtual scrolling */}
             <div
               ref={parentRef}
-              className="flex-1 overflow-y-auto px-10 pb-32 pt-5"
+              // The scroll padding is for the arrows in TMDB's titles, as on
+              // the Watch later page: clear of the dock, the heading in view
+              className="flex-1 scroll-pb-32 scroll-pt-16 overflow-y-auto px-10 pb-32 pt-5"
               id="channel-list"
               role="region"
               aria-label="Channel list"
@@ -1372,17 +1782,19 @@ export default function MainScreen() {
                 <ChannelGridPlaceholder kind={kind} columns={columns} rows={windowRows} />
               ) : loadStatus === 'error' ? (
                 <ChannelLoadError onRetry={retryChannels} />
-              ) : filteredChannels.length === 0 ? (
+              ) : leftToTmdb ? null : filteredChannels.length === 0 ? (
                 // The empty state names what narrows the list: the search,
                 // the category it ran inside, or a Favorites nobody filled.
                 <div className="flex flex-col items-center gap-3 py-16 text-center text-text-muted">
                   {trimmedQuery ? (
                     <>
                       <Search className="h-6 w-6" aria-hidden="true" />
-                      <p>
-                        No matches for &ldquo;{trimmedQuery}&rdquo;
-                        {categoryFilter ? ` in ${categoryFilter}` : ''}
-                      </p>
+                      {!unanswered && (
+                        <p>
+                          No matches for &ldquo;{trimmedQuery}&rdquo;
+                          {categoryFilter ? ` in ${categoryFilter}` : ''}
+                        </p>
+                      )}
                       {categoryFilter && (
                         <button
                           type="button"
@@ -1391,6 +1803,11 @@ export default function MainScreen() {
                         >
                           Search everything
                         </button>
+                      )}
+                      {tmdbSearch.status === 'off' && (
+                        <p className="text-sm">
+                          Turn on TMDB in Settings to save titles your provider doesn’t have.
+                        </p>
                       )}
                     </>
                   ) : contentTypeFilter === 'favorites' ? (
@@ -1522,10 +1939,15 @@ export default function MainScreen() {
                                 {kind === 'poster' ? (
                                   <PosterCard
                                     channel={channel}
+                                    // Results are told apart by name, so without hover
+                                    title={searching ? channel.name : undefined}
                                     onOpen={handleOpenTitle}
                                     onPlay={handlePlayChannel}
                                     tmdb={tmdbCards.get(channel.id)}
                                     onToggleFavorite={toggleChannelFavorite}
+                                    savedForLater={savedForLaterIds.has(channel.id)}
+                                    savedMark={searching && savedForLaterIds.has(channel.id)}
+                                    onToggleWatchLater={toggleWatchLater}
                                     isBlocked={isChannelBlocked}
                                     parentalVisibility={parentalVisibility}
                                     votes={
@@ -1541,6 +1963,8 @@ export default function MainScreen() {
                                     isPlaying={currentChannel?.id === channel.id && isPlaying}
                                     onPlay={handleActivateChannel}
                                     onToggleFavorite={toggleChannelFavorite}
+                                    savedForLater={savedForLaterIds.has(channel.id)}
+                                    onToggleWatchLater={toggleWatchLater}
                                     {...cardEpg(nowNextFor(nowNext, channel), now)}
                                     guideAnswered={guideAnswered(guideFetched, channel)}
                                     tmdb={tmdbCards.get(channel.id)}
@@ -1555,6 +1979,28 @@ export default function MainScreen() {
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {/* Outside the virtualiser: at most ten cards, in a grid of
+                  their own. The negative margin takes back the scroll padding
+                  when the link above jumps here. */}
+              {searching && loadStatus === 'loaded' && (
+                <div
+                  ref={tmdbResultsRef}
+                  tabIndex={-1}
+                  className={`-scroll-mt-16 outline-none ${filteredChannels.length > 0 ? 'pt-5' : ''}`}
+                >
+                  <TmdbResults
+                    status={posterResults || tmdbFailed ? tmdbSearch.status : 'idle'}
+                    hits={shownHits}
+                    columns={columns}
+                    nav={hitNav}
+                    isSaved={isSavedTitle}
+                    onToggle={toggleTitle}
+                    onOpen={openDetail}
+                    onRetry={askTmdbAgain}
+                  />
                 </div>
               )}
             </div>
@@ -1591,7 +2037,11 @@ export default function MainScreen() {
         channel={matchTarget?.channel ?? null}
         initialQuery={matchTarget?.query ?? ''}
         onClose={() => setMatchTarget(null)}
-        onMatched={(details) => setMatchOverride(details)}
+        onMatched={(details) => {
+          setMatchOverride(details);
+          // Watch later follows the corrected match
+          void reloadWatchLater();
+        }}
       />
 
       {/* Stale playlist prompt */}

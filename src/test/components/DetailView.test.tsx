@@ -112,12 +112,40 @@ function renderMovie(
     onPlay: vi.fn(),
     onPlayEpisode: vi.fn(),
     onToggleFavorite: vi.fn(),
+    savedForLater: false,
+    onToggleWatchLater: vi.fn(),
     isPlaying: false,
     ...extra,
   };
   render(<DetailView {...props} />);
   return props;
 }
+
+describe('DetailView: the bookmark', () => {
+  beforeEach(() => {
+    vi.mocked(getTmdbDetails).mockReset();
+    usePlayerStore.setState({ currentSeries: null, selectedSeason: null });
+  });
+
+  it.each([
+    ['a film', movie],
+    ['a series', series],
+  ])('is there for %s, right after the star', async (_, channel) => {
+    const props = renderMovie(off, { channel });
+    const star = await screen.findByRole('button', { name: 'Add to favorites' });
+    const bookmark = screen.getByRole('button', { name: 'Add to Watch later' });
+    expect(star.nextElementSibling).toBe(bookmark);
+    expect(bookmark.querySelector('.fill-current')).toBeNull();
+    fireEvent.click(bookmark);
+    expect(props.onToggleWatchLater).toHaveBeenCalledWith(channel);
+  });
+
+  it('is lit for a saved title', async () => {
+    renderMovie(off, { savedForLater: true });
+    const bookmark = await screen.findByRole('button', { name: 'Remove from Watch later' });
+    expect(bookmark.querySelector('.fill-current')).not.toBeNull();
+  });
+});
 
 describe('DetailView for a movie', () => {
   beforeEach(() => {
@@ -247,6 +275,8 @@ describe('DetailView for a movie', () => {
         onPlay={vi.fn()}
         onPlayEpisode={vi.fn()}
         onToggleFavorite={vi.fn()}
+        savedForLater={false}
+        onToggleWatchLater={vi.fn()}
         isPlaying={false}
       />
     );
@@ -278,6 +308,8 @@ describe('DetailView for a series', () => {
         onPlay={vi.fn()}
         onPlayEpisode={onPlayEpisode}
         onToggleFavorite={vi.fn()}
+        savedForLater={false}
+        onToggleWatchLater={vi.fn()}
         isPlaying={false}
       />
     );
@@ -294,6 +326,8 @@ describe('DetailView for a series', () => {
         onPlay={vi.fn()}
         onPlayEpisode={vi.fn()}
         onToggleFavorite={vi.fn()}
+        savedForLater={false}
+        onToggleWatchLater={vi.fn()}
         isPlaying={false}
       />
     );
@@ -540,6 +574,8 @@ describe('DetailView broken art', () => {
         onPlay={vi.fn()}
         onPlayEpisode={vi.fn()}
         onToggleFavorite={vi.fn()}
+        savedForLater={false}
+        onToggleWatchLater={vi.fn()}
         isPlaying={false}
       />
     );
@@ -560,6 +596,8 @@ describe('DetailView broken art', () => {
         onPlay={vi.fn()}
         onPlayEpisode={vi.fn()}
         onToggleFavorite={vi.fn()}
+        savedForLater={false}
+        onToggleWatchLater={vi.fn()}
         isPlaying={false}
       />
     );
@@ -576,6 +614,8 @@ describe('DetailView broken art', () => {
         onPlay={vi.fn()}
         onPlayEpisode={vi.fn()}
         onToggleFavorite={vi.fn()}
+        savedForLater={false}
+        onToggleWatchLater={vi.fn()}
         isPlaying={false}
       />
     );
