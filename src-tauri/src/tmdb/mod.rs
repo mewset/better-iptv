@@ -6,6 +6,7 @@ pub mod keys;
 pub mod session;
 pub mod title_keys;
 pub mod types;
+pub mod watch_later_match;
 
 use crate::http;
 use crate::tmdb_domain::{key_kind, KeyKind};

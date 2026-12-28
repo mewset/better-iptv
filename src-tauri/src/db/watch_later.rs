@@ -1,16 +1,15 @@
 //! Storage for the watch later list: the films and series a user saved, per
 //! profile (playlist). All SQL for the feature lives here.
 
-// Until the watch later commands use it.
-#![allow(dead_code)]
-
 use crate::db::models::TmdbKey;
+use crate::watch_later_domain::settled;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{params, Connection, OptionalExtension, Result, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+/// In the order a title goes through them.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum SavedState {
     Waiting,
@@ -179,6 +178,70 @@ pub fn mark_seen(conn: &Connection, playlist_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Brings the stored list in line with what its titles stand for now
+/// (`watch_later_domain::settled`) and returns it. `ids` holds at least the
+/// matches of the list's library titles. Call it in a write transaction.
+pub fn settle(
+    conn: &Connection,
+    playlist_id: i64,
+    ids: &HashMap<TmdbKey, i64>,
+) -> Result<Vec<SavedTitle>> {
+    let stored = list(conn, playlist_id)?;
+    let titles = settled(stored.clone(), ids);
+    for t in &stored {
+        if !titles.iter().any(|kept| kept.id == t.id) {
+            conn.execute("DELETE FROM watch_later WHERE id = ?1", params![t.id])?;
+        }
+    }
+    let changed: Vec<&SavedTitle> = titles.iter().filter(|t| !stored.contains(t)).collect();
+    // Every old id goes first: two titles may have swapped theirs
+    for t in &changed {
+        conn.execute(
+            "UPDATE watch_later SET tmdb_id = NULL WHERE id = ?1",
+            params![t.id],
+        )?;
+    }
+    for t in &changed {
+        conn.execute(
+            "UPDATE watch_later SET tmdb_id = ?2, lib_title = ?3, lib_year = ?4, four_k = ?5,
+                 state = ?6 WHERE id = ?1",
+            params![
+                t.id,
+                t.tmdb_id,
+                t.lib_key.as_ref().map(|k| &k.title),
+                t.lib_key.as_ref().map(|k| k.year),
+                t.four_k,
+                t.state,
+            ],
+        )?;
+    }
+    Ok(titles)
+}
+
+fn map_id(row: &Row<'_>) -> Result<(TmdbKey, i64)> {
+    Ok((
+        TmdbKey {
+            title: row.get(0)?,
+            year: row.get(1)?,
+            content_type: row.get(2)?,
+        },
+        row.get(3)?,
+    ))
+}
+
+/// `tmdb_ids` for just the library rows the playlist's titles were saved from.
+pub fn saved_ids(conn: &Connection, playlist_id: i64) -> Result<HashMap<TmdbKey, i64>> {
+    conn.prepare_cached(
+        "SELECT m.normalized_title, m.year, m.content_type, m.tmdb_id
+         FROM watch_later w JOIN tmdb_metadata m
+             ON m.normalized_title = w.lib_title AND m.year = w.lib_year
+             AND m.content_type = w.content_type
+         WHERE w.playlist_id = ?1 AND m.tmdb_id IS NOT NULL",
+    )?
+    .query_map(params![playlist_id], map_id)?
+    .collect()
+}
+
 /// The TMDB id of every matched title of a content type, by cache key. The `+`
 /// is there for the reason given at `queries::get_tmdb_ratings`.
 pub fn tmdb_ids(conn: &Connection, content_type: &str) -> Result<HashMap<TmdbKey, i64>> {
@@ -186,16 +249,7 @@ pub fn tmdb_ids(conn: &Connection, content_type: &str) -> Result<HashMap<TmdbKey
         "SELECT normalized_title, year, content_type, tmdb_id
          FROM tmdb_metadata WHERE +content_type = ?1 AND tmdb_id IS NOT NULL",
     )?
-    .query_map(params![content_type], |row| {
-        Ok((
-            TmdbKey {
-                title: row.get(0)?,
-                year: row.get(1)?,
-                content_type: row.get(2)?,
-            },
-            row.get(3)?,
-        ))
-    })?
+    .query_map(params![content_type], map_id)?
     .collect()
 }
 
@@ -483,5 +537,80 @@ mod tests {
             tmdb_ids(&conn, "vod").unwrap(),
             HashMap::from([(key("heat", "vod"), 949)])
         );
+    }
+
+    fn key(title: &str) -> TmdbKey {
+        TmdbKey {
+            title: title.to_string(),
+            year: 0,
+            content_type: "vod".to_string(),
+        }
+    }
+
+    #[test]
+    fn saved_ids_are_the_matches_of_the_playlists_library_titles() {
+        let (conn, first) = setup();
+        let second = create_test_playlist(&conn, "Second");
+        for (playlist_id, title) in [(first, "heat"), (first, "no match"), (second, "ronin")] {
+            let mut t = saved(playlist_id, title);
+            t.lib_key = Some(key(title));
+            insert(&conn, &t).unwrap();
+        }
+        for (title, id) in [
+            ("heat", Some(949)),
+            ("no match", None),
+            ("ronin", Some(8195)),
+            ("unsaved", Some(1)),
+        ] {
+            mutations::set_tmdb_manual(&conn, &key(title), id, "2026-12-28T10:00:00Z").unwrap();
+        }
+        assert_eq!(
+            saved_ids(&conn, first).unwrap(),
+            HashMap::from([(key("heat"), 949)])
+        );
+    }
+
+    #[test]
+    fn settling_can_swap_the_ids_of_two_titles() {
+        let (conn, playlist_id) = setup();
+        for (title, id) in [("heat", 1), ("ronin", 2)] {
+            let mut t = saved(playlist_id, title);
+            t.tmdb_id = Some(id);
+            t.lib_key = Some(key(title));
+            insert(&conn, &t).unwrap();
+        }
+        let ids = HashMap::from([(key("heat"), 2), (key("ronin"), 1)]);
+        let titles = settle(&conn, playlist_id, &ids).unwrap();
+        assert_eq!(
+            titles.iter().map(|t| t.tmdb_id).collect::<Vec<_>>(),
+            [Some(1), Some(2)],
+            "ronin, saved last, comes first"
+        );
+        assert_eq!(list(&conn, playlist_id).unwrap(), titles);
+    }
+
+    #[test]
+    fn settling_stores_a_merge_and_leaves_other_playlists_alone() {
+        let (conn, playlist_id) = setup();
+        let second = create_test_playlist(&conn, "Second");
+        for playlist_id in [playlist_id, second] {
+            let mut older = saved(playlist_id, "Heat");
+            older.tmdb_id = Some(949);
+            insert(&conn, &older).unwrap();
+            let mut newer = saved(playlist_id, "Heat 4K");
+            newer.lib_key = Some(key("heat"));
+            newer.four_k = true;
+            newer.state = SavedState::Seen;
+            newer.added_at = "2026-12-28T11:00:00Z".to_string();
+            insert(&conn, &newer).unwrap();
+        }
+        let titles = settle(&conn, playlist_id, &HashMap::from([(key("heat"), 949)])).unwrap();
+        assert_eq!(titles.len(), 1);
+        assert_eq!(titles[0].title, "Heat");
+        assert_eq!(titles[0].lib_key, Some(key("heat")));
+        assert!(titles[0].four_k);
+        assert_eq!(titles[0].state, SavedState::Seen);
+        assert_eq!(list(&conn, playlist_id).unwrap(), titles);
+        assert_eq!(list(&conn, second).unwrap().len(), 2);
     }
 }

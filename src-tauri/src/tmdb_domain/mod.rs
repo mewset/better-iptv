@@ -258,7 +258,8 @@ pub fn similarity(a: &str, b: &str) -> f64 {
     1.0 - levenshtein(&fa, &fb) as f64 / longest as f64
 }
 
-fn years_close(a: i32, b: i32) -> bool {
+/// TMDB and a provider may put the same film a year apart.
+pub fn years_close(a: i32, b: i32) -> bool {
     (a - b).abs() <= 1
 }
 

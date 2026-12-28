@@ -10,6 +10,7 @@ use crate::playlist_domain;
 use crate::series_domain::{self, SeriesGroup};
 use crate::state::AppState;
 use crate::tmdb::enrich::schedule_library_scan;
+use crate::tmdb::watch_later_match::schedule_watch_later_match;
 use log::{debug, error, info, warn};
 use rusqlite::Connection;
 use std::collections::HashMap;
@@ -431,6 +432,7 @@ pub async fn refresh_playlist(
         "Playlist '{}' refreshed: {} added, {} updated, {} removed ({} total)",
         playlist_name, result.added, result.updated, result.removed, result.total
     );
+    schedule_watch_later_match(app.clone(), Some(playlist_id));
     schedule_library_scan(app);
 
     Ok(result)
