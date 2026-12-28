@@ -6,6 +6,7 @@ import {
 } from '../lib/tauri';
 import { indexProgress, type ProgressIndex } from '../lib/watchProgress';
 import { logger } from '../lib/logger';
+import { useWatchLaterStore } from './watch-later-store';
 
 /**
  * The profile's watch progress (`watch_progress`), reloaded while something
@@ -16,6 +17,8 @@ interface ProgressState {
   entries: WatchProgress[];
   index: ProgressIndex;
   load: (playlistId: number | null) => Promise<void>;
+  /** Films marked watched by hand in this session, the latest mark last. */
+  markedByHand: ReadonlySet<number>;
   setWatched: (channelId: number, episodeId: string | null, watched: boolean) => Promise<void>;
   /** Several episodes of one series at once (a season), with one reload. */
   setEpisodesWatched: (channelId: number, episodeIds: string[], watched: boolean) => Promise<void>;
@@ -63,6 +66,7 @@ export const useProgressStore = create<ProgressState>((set, get) => ({
   playlistId: null,
   entries: [],
   index: EMPTY,
+  markedByHand: new Set(),
   finales: loadFinales(),
   setFinale: (channelId, episodeId) => {
     if (episodeId === undefined || get().finales[channelId] === episodeId) return;
@@ -97,10 +101,18 @@ export const useProgressStore = create<ProgressState>((set, get) => ({
   setWatched: async (channelId, episodeId, watched) => {
     try {
       await setWatchedCommand(channelId, episodeId, watched);
+      if (episodeId === null) {
+        const marked = new Set(get().markedByHand);
+        marked.delete(channelId);
+        if (watched) marked.add(channelId);
+        set({ markedByHand: marked });
+      }
     } catch (err) {
       logger.warn('Could not change the watched mark:', err);
     }
     await get().load(get().playlistId);
+    // A film marked watched leaves Watch later
+    await useWatchLaterStore.getState().load(get().playlistId);
   },
   setEpisodesWatched: async (channelId, episodeIds, watched) => {
     try {

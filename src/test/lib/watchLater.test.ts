@@ -1,0 +1,80 @@
+import { describe, it, expect } from 'vitest';
+import { isSavedVersion, pickVersion } from '../../lib/watchLater';
+import type { WatchLaterItem } from '../../lib/tauri';
+import type { Channel } from '../../types';
+
+const film = (id: number, name: string): Channel => ({
+  id,
+  name,
+  content_type: 'vod',
+  is_favorite: false,
+});
+
+const hd = film(7, 'Dune');
+const hdToo = film(5, 'Dune (2021)');
+const uhd = film(3, 'Dune 4K');
+const uhdToo = film(9, 'Dune UHD');
+const other = film(1, 'Alien');
+const channels = [other, hd, uhdToo, uhd, hdToo];
+
+const saved = (four_k: boolean, channel_ids: number[]): WatchLaterItem => ({
+  id: 1,
+  playlist_id: 1,
+  content_type: 'vod',
+  tmdb_id: 438631,
+  lib_key: null,
+  title: 'Dune',
+  original_title: null,
+  year: 2021,
+  alt_titles: [],
+  poster_path: null,
+  four_k,
+  state: 'seen',
+  added_at: '2026-12-28 10:00:00',
+  poster_url: null,
+  channel_ids,
+});
+
+describe('pickVersion', () => {
+  it('takes the 4K version when 4K is wanted, the lowest id of them', () => {
+    expect(pickVersion({ channel_ids: [3, 5, 7, 9], four_k: true }, channels)).toBe(uhd);
+  });
+
+  it('falls back to any version when 4K is wanted and absent', () => {
+    expect(pickVersion({ channel_ids: [5, 7], four_k: true }, channels)).toBe(hdToo);
+  });
+
+  it('takes a version that is not 4K when 4K is not wanted', () => {
+    expect(pickVersion({ channel_ids: [3, 5, 7, 9], four_k: false }, channels)).toBe(hdToo);
+    expect(pickVersion({ channel_ids: [3, 5, 7, 9] }, channels)).toBe(hdToo);
+  });
+
+  it('falls back to 4K when nothing else is there', () => {
+    expect(pickVersion({ channel_ids: [3, 9] }, channels)).toBe(uhd);
+  });
+
+  it('has no answer for a title without a row in the channels held', () => {
+    expect(pickVersion({ channel_ids: [] }, channels)).toBeNull();
+    expect(pickVersion({ channel_ids: [404] }, channels)).toBeNull();
+  });
+});
+
+describe('isSavedVersion', () => {
+  it('marks every version of the chosen kind and none of the other', () => {
+    const item = saved(true, [3, 5, 7, 9]);
+    expect([uhd, uhdToo, hd, hdToo].map((c) => isSavedVersion(item, c, channels))).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it('marks the other kind when the chosen one is absent, since that is what opens', () => {
+    expect(isSavedVersion(saved(true, [5, 7]), hd, channels)).toBe(true);
+  });
+
+  it('never marks another title', () => {
+    expect(isSavedVersion(saved(false, [5, 7]), other, channels)).toBe(false);
+  });
+});

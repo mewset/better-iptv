@@ -14,6 +14,7 @@ import { errorText } from '../lib/errorText';
 import { beginPlaybackStart, endPlaybackStart } from '../lib/playGuard';
 import type { Channel, Playlist } from '../types';
 import { useProgressStore } from '../stores/progress-store';
+import { useWatchLaterStore } from '../stores/watch-later-store';
 import { progressKey, resumeSecs } from '../lib/watchProgress';
 import { useNowPlayingStore, type QueuedSeries } from '../stores/now-playing-store';
 
@@ -134,15 +135,29 @@ export function useChannelPlayback(): UseChannelPlaybackResult {
 
   // Watch progress: the backend saves it every few seconds while a film or
   // episode plays; reload it then, when playback starts or stops, and on a
-  // profile switch.
+  // profile switch. Watch later follows it, since a watched film leaves that
+  // list.
   const playlistId = usePlayerStore((s) => s.currentPlaylist?.id ?? null);
   const loadProgress = useProgressStore((s) => s.load);
+  const loadWatchLater = useWatchLaterStore((s) => s.load);
+  // The list of the profile that is left goes at once, not when the progress
+  // of the next one has loaded
+  useEffect(() => () => void loadWatchLater(null), [playlistId, loadWatchLater]);
   useEffect(() => {
-    void loadProgress(playlistId);
-    if (!isPlaying || playlistId === null) return;
-    const interval = setInterval(() => void loadProgress(playlistId), 15_000);
-    return () => clearInterval(interval);
-  }, [isPlaying, playlistId, loadProgress]);
+    let current = true;
+    const reload = async () => {
+      await loadProgress(playlistId);
+      // A later run of this effect, perhaps for another profile, loads its own
+      if (current) await loadWatchLater(playlistId);
+    };
+    void reload();
+    const interval =
+      isPlaying && playlistId !== null ? setInterval(() => void reload(), 15_000) : undefined;
+    return () => {
+      current = false;
+      clearInterval(interval);
+    };
+  }, [isPlaying, playlistId, loadProgress, loadWatchLater]);
 
   // Play a channel
   const play = useCallback(

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import MainScreen from '../../components/MainScreen';
 import { usePlayerStore } from '../../stores/player-store';
@@ -222,5 +222,38 @@ describe('MainScreen opens the detail view', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Find on TMDB' }));
     expect(await screen.findByRole('dialog', { name: 'Find the right title' })).toBeInTheDocument();
     await waitFor(() => expect(calls('search_tmdb')).toHaveLength(1));
+  });
+
+  it('a corrected match reloads Watch later', async () => {
+    setupInvoke(true);
+    render(<MainScreen />);
+    fireEvent.click((await screen.findAllByRole('article'))[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Find on TMDB' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Find the right title' });
+    await waitFor(() => expect(calls('get_watch_later')).toHaveLength(1));
+    fireEvent.click(await within(dialog).findByRole('button', { name: /not on TMDB/i }));
+    await waitFor(() => expect(calls('get_watch_later')).toHaveLength(2));
+  });
+
+  it('a section asked for by a toast opens over the detail view and clears the search', async () => {
+    render(<MainScreen />);
+    fireEvent.click((await screen.findAllByRole('article'))[0]);
+    await screen.findByRole('button', { name: 'Back' });
+    act(() => {
+      usePlayerStore.getState().setSearchQuery('older');
+      usePlayerStore.getState().showToast('Now in your library: Older Movie', {
+        label: 'Show',
+        run: () => usePlayerStore.getState().requestSection('later'),
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(await screen.findByRole('heading', { name: 'Watch later' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
+    expect(usePlayerStore.getState()).toMatchObject({
+      contentTypeFilter: 'later',
+      searchQuery: '',
+      requestedSection: null,
+      toast: null,
+    });
   });
 });

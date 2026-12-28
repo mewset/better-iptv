@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { renderHook, act, cleanup } from '@testing-library/react';
 import { useChannelPlayback } from '../../hooks/useChannelPlayback';
 import { usePlayerStore } from '../../stores/player-store';
 import {
@@ -9,10 +9,15 @@ import {
   getPlaybackStatus,
   playerState,
   stopPlayback,
+  getWatchLater,
+  getWatchProgress,
+  type WatchLaterItem,
+  type WatchProgress,
 } from '../../lib/tauri';
 import { useNowPlayingStore } from '../../stores/now-playing-store';
 import { resetPlaybackGuard } from '../../lib/playGuard';
 import { useProgressStore } from '../../stores/progress-store';
+import { useWatchLaterStore } from '../../stores/watch-later-store';
 import { indexProgress } from '../../lib/watchProgress';
 import type { Channel, Playlist } from '../../types';
 
@@ -23,6 +28,8 @@ vi.mock('../../lib/tauri', () => ({
   playEpisodeWithSeason: vi.fn(),
   playSeriesEpisodes: vi.fn().mockResolvedValue('main'),
   playerState: vi.fn().mockResolvedValue(null),
+  getWatchProgress: vi.fn().mockResolvedValue([]),
+  getWatchLater: vi.fn().mockResolvedValue([]),
 }));
 
 describe('useChannelPlayback.playLocalEpisodes', () => {
@@ -442,5 +449,74 @@ describe('useChannelPlayback sends ids and episodes, never stream URLs', () => {
       is_favorite: false,
     });
     expect(usePlayerStore.getState().isPlaying).toBe(true);
+  });
+});
+
+describe('useChannelPlayback and Watch later', () => {
+  const profile = (id: number): Playlist => ({ id, name: `P${id}`, auto_refresh: false });
+  const items = () => useWatchLaterStore.getState().items;
+
+  beforeEach(() => {
+    vi.mocked(getWatchLater).mockReset().mockResolvedValue([]);
+    vi.mocked(getWatchProgress).mockReset().mockResolvedValue([]);
+    vi.mocked(getPlaybackStatus).mockResolvedValue({ playing: true, failure: null });
+    useWatchLaterStore.setState(useWatchLaterStore.getInitialState(), true);
+    useProgressStore.setState(useProgressStore.getInitialState(), true);
+    usePlayerStore.setState({
+      currentPlaylist: profile(1),
+      currentChannel: null,
+      isPlaying: false,
+    });
+  });
+  afterEach(() => {
+    // Before the store is reset, or the hook would follow it
+    cleanup();
+    vi.useRealTimers();
+    usePlayerStore.setState({ currentPlaylist: null, isPlaying: false });
+  });
+
+  it('loads the list once the progress has loaded', async () => {
+    let answer: (entries: WatchProgress[]) => void = () => {};
+    vi.mocked(getWatchProgress).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderHook(() => useChannelPlayback());
+    await act(async () => {});
+    expect(getWatchLater).not.toHaveBeenCalled();
+    await act(async () => answer([]));
+    expect(vi.mocked(getWatchLater).mock.calls).toEqual([[1]]);
+  });
+
+  it('reloads it while something plays, and when that stops', async () => {
+    vi.useFakeTimers();
+    usePlayerStore.setState({ isPlaying: true });
+    renderHook(() => useChannelPlayback());
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(getWatchLater).toHaveBeenCalledTimes(2);
+    await act(async () => usePlayerStore.setState({ isPlaying: false }));
+    expect(getWatchLater).toHaveBeenCalledTimes(3);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(getWatchLater).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops the old list at a profile switch and never loads it again', async () => {
+    vi.mocked(getWatchLater).mockResolvedValue([
+      { id: 1, title: 'Dune', channel_ids: [10] } as WatchLaterItem,
+    ]);
+    renderHook(() => useChannelPlayback());
+    await act(async () => {});
+    expect(items()).toHaveLength(1);
+
+    const answers: Array<(entries: WatchProgress[]) => void> = [];
+    vi.mocked(getWatchProgress).mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve))
+    );
+    vi.mocked(getWatchLater).mockClear();
+    await act(async () => usePlayerStore.setState({ currentPlaylist: profile(2) }));
+    expect(items()).toEqual([]);
+    await act(async () => usePlayerStore.setState({ currentPlaylist: profile(3) }));
+    // Profile 3 answers first; the late answer for 2 must not bring its list
+    await act(async () => answers[1]([]));
+    await act(async () => answers[0]([]));
+    expect(vi.mocked(getWatchLater).mock.calls).toEqual([[3]]);
+    expect(useWatchLaterStore.getState().playlistId).toBe(3);
   });
 });

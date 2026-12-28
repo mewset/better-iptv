@@ -45,6 +45,7 @@ import { dockQueue, queueFrom } from '../lib/seriesQueue';
 import { cleanEpisodeTitle } from '../lib/episodeTitle';
 import { finaleOf, nextUp } from '../lib/watchProgress';
 import { useProgressStore } from '../stores/progress-store';
+import { startWatchLaterEvents, useWatchLaterStore } from '../stores/watch-later-store';
 import { logger } from '../lib/logger';
 import { reloadAfterPlaylistRefresh } from '../lib/afterPlaylistRefresh';
 import { useResponsiveGrid, getGridClasses } from '../hooks/useResponsiveGrid';
@@ -73,6 +74,7 @@ const SECTION_TITLES: Record<Section, string> = {
   vod: 'Movies',
   series: 'Series',
   favorites: 'Favorites',
+  later: 'Watch later',
   guide: 'TV Guide',
 };
 
@@ -105,6 +107,7 @@ const SECTION_COUNT_NOUNS: Record<Exclude<Section, 'guide' | 'home'>, [string, s
   vod: ['title', 'titles'],
   series: ['series', 'series'],
   favorites: ['favorite', 'favorites'],
+  later: ['title', 'titles'],
 };
 const RESULT_NOUNS: [string, string] = ['result', 'results'];
 
@@ -708,6 +711,7 @@ export default function MainScreen() {
 
   // Guide events feed the epg store for every view below; one listener each.
   useEffect(() => startEpgEvents(), []);
+  useEffect(() => startWatchLaterEvents(), []);
   // Now/next for the live cards in view. The playing channel always rides
   // along so the dock stays fresh, also in sections without a grid; a card
   // and the dock of one channel read the same entry.
@@ -1122,6 +1126,14 @@ export default function MainScreen() {
       }),
     [leaveSettingsThen, handleSection, setSearchQuery]
   );
+
+  const requestedSection = usePlayerStore((s) => s.requestedSection);
+  const requestSection = usePlayerStore((s) => s.requestSection);
+  useEffect(() => {
+    if (requestedSection === null) return;
+    requestSection(null);
+    handleRailSection(requestedSection);
+  }, [requestedSection, requestSection, handleRailSection]);
 
   const openSettings = useCallback((tab = 'general') => {
     setSettingsTab(tab);
@@ -1591,7 +1603,11 @@ export default function MainScreen() {
         channel={matchTarget?.channel ?? null}
         initialQuery={matchTarget?.query ?? ''}
         onClose={() => setMatchTarget(null)}
-        onMatched={(details) => setMatchOverride(details)}
+        onMatched={(details) => {
+          setMatchOverride(details);
+          // Watch later follows the corrected match
+          void useWatchLaterStore.getState().load(currentPlaylistId);
+        }}
       />
 
       {/* Stale playlist prompt */}
