@@ -69,6 +69,8 @@ export function useHomeRows(playlistId: number | null, enabled: boolean): HomeRo
   // that crosses midnight refetches.
   const homeDate = new Date(useNow()).toDateString();
   const refreshes = usePlayerStore((s) => s.playlistRefreshes);
+  // A corrected TMDB match can move a title to other rows, or out of them
+  const matchChanges = usePlayerStore((s) => s.matchChanges);
   const library = enabled && playlistId !== null ? `${playlistId}/${refreshes}` : null;
 
   useEffect(() => {
@@ -114,7 +116,7 @@ export function useHomeRows(playlistId: number | null, enabled: boolean): HomeRo
     return () => {
       cancelled = true;
     };
-  }, [library, playlistId, reloadKey, homeDate]);
+  }, [library, playlistId, reloadKey, homeDate, matchChanges]);
 
   // A scan-finish reload of the same library keeps what is on screen until
   // the answer; only a library without one yet shows the skeleton

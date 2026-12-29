@@ -1450,9 +1450,7 @@ export default function MainScreen() {
     setMatchTarget({ channel, query: details.title ?? channel.name });
   }, []);
 
-  // Fresh details (the load or a re-match) update the grid card too. A manual
-  // no-match yields no card, so the grid keeps the old one until the next
-  // profile switch; the detail view already shows the provider data.
+  // Fresh details (the load or a re-match) update the grid card too
   const handleDetails = useCallback(
     (details: TmdbDetails) => {
       if (pageId === null) return;
@@ -2163,6 +2161,8 @@ export default function MainScreen() {
         initialQuery={matchTarget?.query ?? ''}
         onClose={() => setMatchTarget(null)}
         onMatched={(details) => {
+          // The old match's cards go, also those of the title's other versions
+          usePlayerStore.getState().clearTmdbCards();
           setMatchOverride(details);
           // Watch later follows the corrected match, and so does a search
           void reloadWatchLater();

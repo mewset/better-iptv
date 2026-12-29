@@ -238,6 +238,36 @@ describe('MainScreen opens the detail view', () => {
     expect(usePlayerStore.getState().matchChanges).toBe(matchChanges + 1);
   });
 
+  it('a title set to "Not on TMDB" loses the poster and year of the one it was taken for', async () => {
+    setupInvoke(true);
+    const wrong = {
+      channel_id: usePlayerStore.getState().channels[0].id,
+      tmdb_id: 11,
+      title: 'Another Film',
+      year: 1995,
+      rating: 8,
+      poster_url: 'https://image.tmdb.org/t/p/w342/wrong.jpg',
+      backdrop_url: null,
+      genres: [],
+    };
+    const base = mockedInvoke.getMockImplementation()!;
+    mockedInvoke.mockImplementation((cmd, args) =>
+      cmd === 'get_tmdb_cards'
+        ? Promise.resolve(calls('set_tmdb_match').length ? [] : [wrong])
+        : base(cmd, args)
+    );
+    render(<MainScreen />);
+    await waitFor(() => expect(screen.getAllByText(/1995/).length).toBeGreaterThan(0));
+    fireEvent.click((await screen.findAllByRole('article'))[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Find on TMDB' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Find the right title' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Not on TMDB' }));
+    await waitFor(() => expect(usePlayerStore.getState().tmdbCards.size).toBe(0));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }));
+    await screen.findAllByRole('article');
+    expect(screen.queryByText(/1995/)).toBeNull();
+  });
+
   it('a match that is stored after a profile switch reloads the list of the new profile', async () => {
     setupInvoke(true);
     let store: (details: typeof off) => void = () => {};

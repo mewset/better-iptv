@@ -212,6 +212,18 @@ describe('useHomeRows', () => {
     expect(result.current.loading).toBe(false);
   });
 
+  it('a corrected TMDB match reads them again without a skeleton', async () => {
+    const { result } = renderHook(() => useHomeRows(1, true));
+    await waitFor(() => expect(result.current.rows).toEqual(rows));
+    const renewed = [{ ...rows[0], genre: 'Comedy' }];
+    mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === 'get_home_rows' ? renewed : answer(cmd, args)
+    );
+    act(() => usePlayerStore.getState().matchChanged());
+    expect(result.current).toMatchObject({ rows, loading: false });
+    await waitFor(() => expect(result.current.rows).toEqual(renewed));
+  });
+
   it('an answer from before a refresh is dropped', async () => {
     const answers: Array<(r: unknown) => void> = [];
     mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) =>
