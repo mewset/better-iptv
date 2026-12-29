@@ -37,9 +37,10 @@ lazy_static! {
     // Userinfo in the authority: scheme://USER:PASS@host or scheme://USER@host
     static ref USERINFO_RE: Regex = Regex::new(r"(://)[^/@\s:]+(:[^/@\s]*)?@").unwrap();
 
-    // Any web address, split into scheme, userinfo, server and the rest
+    // Any web address, split into scheme, userinfo, server and the rest. It ends
+    // at white space only: a quote can be part of a login
     static ref ADDRESS_RE: Regex =
-        Regex::new(r#"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^/?\#\s'"]*@)?([^/?\#\s'"]*)[^\s'"]*"#).unwrap();
+        Regex::new(r#"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^/?\#\s]*@)?([^/?\#\s'"]*)\S*"#).unwrap();
 }
 
 /// Mask credentials in URLs for safe logging
@@ -100,9 +101,22 @@ mod tests {
                 "Failed to open http://1.2.3.4:80/play/hls/eyJpdiI6==/c.m3u8?lvtoken=eyJ&r=1.",
                 "Failed to open http://1.2.3.4:80/…",
             ),
+            // The closing quote goes too: one inside a login looks the same
             (
                 "open 'https://me@mail.com:secret@h.tv?token=x' failed",
-                "open 'https://h.tv/…' failed",
+                "open 'https://h.tv/… failed",
+            ),
+            (
+                "Failed to open http://h.tv/live/o'neil/secret/1.m3u8.",
+                "Failed to open http://h.tv/…",
+            ),
+            (
+                "Failed to open http://h.tv/live/me/a\"b'secret/1.m3u8.",
+                "Failed to open http://h.tv/…",
+            ),
+            (
+                "Failed to open http://o'neil:secret@h.tv/1.ts",
+                "Failed to open http://h.tv/…",
             ),
             (
                 "http://a.tv/secret -> rtsp://b.tv/secret now",
