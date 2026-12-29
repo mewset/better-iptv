@@ -495,10 +495,13 @@ end
 
 -- Tracks picked in the menus, to be found again by language in the next
 -- episode: mpv keeps a pick as the track's number, and the next file may
--- number its languages differently (German first in one, English in another)
+-- number its languages differently (German first in one, English in another).
+-- Off, from the menu or a key, stays off.
 local by_language = {}
 mp.register_event('start-file', function()
-  for property in pairs(by_language) do mp.set_property(property, 'auto') end
+  for property in pairs(by_language) do
+    if mp.get_property('options/' .. property) ~= 'no' then mp.set_property(property, 'auto') end
+  end
 end)
 
 local function draw_tracks_panel(ass, anchor_x, anchor_hovered)
@@ -508,7 +511,6 @@ local function draw_tracks_panel(ass, anchor_x, anchor_hovered)
   local subs = { { id = 'sid-no', label = 'Off', selected = sid == false or sid == 'no', fn = function()
     mp.set_property('sid', 'no')
     mp.set_property('slang', '')
-    by_language.sid = nil
   end } }
   for _, t in ipairs(prop('track-list', {})) do
     if t.type == 'sub' then

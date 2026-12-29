@@ -32,13 +32,17 @@ local function check(what, got, wanted)
   end
 end
 
+local function pick_subtitles()
+  mp.commandv('sub-add', os.getenv('BIPTV_SUBS'), 'auto', 'English', 'en')
+  controls.open_tracks()
+  controls.press('sid-1')
+  check('picked subtitles', mp.get_property('sid'), '1')
+end
+
 -- One step per entry that starts to play
 local steps = {
   function()
-    mp.commandv('sub-add', os.getenv('BIPTV_SUBS'), 'auto', 'English', 'en')
-    controls.open_tracks()
-    controls.press('sid-1')
-    check('picked subtitles', mp.get_property('sid'), '1')
+    pick_subtitles()
     controls.open_tracks()
     controls.press('sid-no')
     controls.play_next()
@@ -46,6 +50,10 @@ local steps = {
   function()
     check('entry after Next', mp.get_property_number('playlist-pos'), 1)
     check('subtitles after Off', mp.get_property('options/sid'), 'no')
+    -- Off with mpv's own key
+    pick_subtitles()
+    mp.command('cycle sub')
+    check('subtitles after the key', mp.get_property('sid'), 'no')
     -- As reconnect.lua waits: idle, with no entry
     mp.set_property('idle', 'yes')
     mp.command('playlist-play-index none')
@@ -61,6 +69,7 @@ local steps = {
   function()
     check('entry after Next while waiting', mp.get_property_number('playlist-pos'), 2)
     check('has a next entry at the end', controls.has_next(), false)
+    check('subtitles after Off with a key', mp.get_property('options/sid'), 'no')
     finish('ok')
   end,
 }
