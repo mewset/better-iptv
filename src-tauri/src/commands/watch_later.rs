@@ -995,6 +995,35 @@ mod tests {
         db.assert_item_is(2, "Heat", None);
     }
 
+    /// A film matched to another one, which the library has too.
+    #[test]
+    fn a_film_not_on_tmdb_has_nothing_to_do_with_the_one_it_was_taken_for() {
+        let db = Db::new();
+        let row = db.channel("Heat Wave", "vod");
+        let taken_for = db.channel("Heat", "vod");
+        db.match_to(row, 949, "Heat", Some(1995));
+        save_channel(&db.conn, row, false, NOW).unwrap();
+        db.match_to(taken_for, 949, "Heat", Some(1995));
+
+        let key = |id| {
+            let channel = queries::get_channel_by_id(&db.conn, id).unwrap().unwrap();
+            cache_key_for(&channel).unwrap().0
+        };
+        set_tmdb_manual(&db.conn, &key(row), None, NOW).unwrap();
+
+        assert_eq!(
+            watch_later::remove_watched(&db.conn, taken_for).unwrap(),
+            None
+        );
+        let item = db.item();
+        assert_eq!(item.channel_ids, [row]);
+        assert_eq!(item.saved.tmdb_id, None);
+        assert_eq!(item.saved.title, "Heat Wave");
+        assert!(watch_later::remove_watched(&db.conn, row)
+            .unwrap()
+            .is_some());
+    }
+
     /// Another connection clears the cache and saves a title right before the
     /// list opens its write transaction.
     #[test]

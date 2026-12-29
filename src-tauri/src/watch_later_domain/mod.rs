@@ -32,7 +32,22 @@ pub fn is_title(t: &SavedTitle, row: &TmdbKey, ids: &HashMap<TmdbKey, i64>) -> b
 /// whether the id changes: a correction stores the id first and the film's
 /// details after a request, and the old name stands until they are there.
 /// Returns whether the title's fields are its film's, as far as is known.
+///
+/// "Not on TMDB" is the user's word too: the title is then no film there, and
+/// goes by its name in the library again. A row a search left without a match
+/// says nothing, nor does a cleared cache.
 pub fn follow_match(t: &mut SavedTitle, row: Option<&TmdbRow>) -> bool {
+    let is_no_film = row.is_some_and(|r| r.manual && r.tmdb_id.is_none());
+    if let Some(key) = t.lib_key.as_ref().filter(|_| is_no_film) {
+        if t.tmdb_id.take().is_some() {
+            t.title = capitalized(&key.title);
+            t.original_title = None;
+            t.year = (key.year != 0).then_some(key.year);
+            t.alt_titles.clear();
+            t.poster_path = None;
+        }
+        return true;
+    }
     let Some(row) = row.filter(|r| r.tmdb_id.is_some()) else {
         return true;
     };
@@ -50,6 +65,21 @@ pub fn follow_match(t: &mut SavedTitle, row: Option<&TmdbRow>) -> bool {
     t.year = row.release_year.or(named_year);
     t.poster_path = row.poster_path.clone();
     true
+}
+
+/// A cache key's title, which is in lower case, as a name to show.
+fn capitalized(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut starts_word = true;
+    for ch in title.chars() {
+        if starts_word {
+            out.extend(ch.to_uppercase());
+        } else {
+            out.push(ch);
+        }
+        starts_word = ch.is_whitespace();
+    }
+    out
 }
 
 /// The list, newest first as `db::watch_later::list` gives it, with every
@@ -557,6 +587,47 @@ mod tests {
                 ..right
             }]
         );
+    }
+
+    #[test]
+    fn a_title_the_user_found_not_on_tmdb_is_no_film_there() {
+        let k = key("heat wave", 1995);
+        let t = SavedTitle {
+            title: "Ronin".to_string(),
+            original_title: Some("Ronin".to_string()),
+            year: Some(1998),
+            poster_path: Some("/ronin.jpg".to_string()),
+            alt_titles: vec!["Ronin".to_string()],
+            ..saved(Some(1), Some(k.clone()))
+        };
+        let row = TmdbRow {
+            manual: true,
+            ..tmdb_row(&k, None, "2026-12-28T10:00:00Z")
+        };
+        assert_eq!(
+            settled(vec![t.clone()], &HashMap::from([(k.clone(), row)])),
+            [SavedTitle {
+                title: "Heat Wave".to_string(),
+                ..saved(None, Some(k.clone()))
+            }]
+        );
+        // A search that found nothing is not the user's word
+        let row = tmdb_row(&k, None, "2026-12-28T10:00:00Z");
+        assert_eq!(settled(vec![t.clone()], &HashMap::from([(k, row)])), [t]);
+    }
+
+    #[test]
+    fn a_title_never_matched_keeps_its_name() {
+        let k = key("heat", 1995);
+        let t = SavedTitle {
+            title: "EN - Heat (1995)".to_string(),
+            ..saved(None, Some(k.clone()))
+        };
+        let row = TmdbRow {
+            manual: true,
+            ..tmdb_row(&k, None, "2026-12-28T10:00:00Z")
+        };
+        assert_eq!(settled(vec![t.clone()], &HashMap::from([(k, row)])), [t]);
     }
 
     #[test]
