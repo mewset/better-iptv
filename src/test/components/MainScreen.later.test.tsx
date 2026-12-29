@@ -945,9 +945,7 @@ describe('MainScreen: Watch later', () => {
       await renderSettled(<MainScreen />);
       const grid = await ready();
       expect(within(grid).getAllByRole('gridcell')).toHaveLength(2);
-      expect(
-        within(grid).getByRole('button', { name: 'Unlock Arrival with PIN' })
-      ).toBeInTheDocument();
+      expect(within(grid).getByRole('button', { name: 'Enter PIN to watch' })).toBeInTheDocument();
     });
 
     it('leaves out a missing title with an adult name', async () => {

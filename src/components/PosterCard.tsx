@@ -133,7 +133,8 @@ export const PosterCard = memo(function PosterCard({
         {showArt ? (
           <img
             src={artSrc!}
-            alt={name}
+            // A blocked title stays unnamed, to a screen reader too
+            alt={blocked ? '' : name}
             loading="lazy"
             decoding="async"
             // Images are draggable by default, and a click that starts with a
@@ -150,11 +151,13 @@ export const PosterCard = memo(function PosterCard({
           !lockMode && (
             <>
               <ColorBars label={name} className={blurMode ? 'blur-xl' : ''} />
-              <div className="absolute inset-x-0 bottom-[16%] px-3 text-center">
-                <span className="line-clamp-2 font-display text-sm font-semibold text-[#F2F2F0] [text-shadow:0_2px_12px_rgba(0,0,0,.6)]">
-                  {name}
-                </span>
-              </div>
+              {!blocked && (
+                <div className="absolute inset-x-0 bottom-[16%] px-3 text-center">
+                  <span className="line-clamp-2 font-display text-sm font-semibold text-[#F2F2F0] [text-shadow:0_2px_12px_rgba(0,0,0,.6)]">
+                    {name}
+                  </span>
+                </div>
+              )}
             </>
           )
         )}
@@ -291,7 +294,6 @@ export const PosterCard = memo(function PosterCard({
           // renders, not incidental glass styling, so the blur stays.
           <button
             type="button"
-            aria-label={`Unlock ${name} with PIN`}
             onClick={(e) => {
               e.stopPropagation();
               start(onOpen);

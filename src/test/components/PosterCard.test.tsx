@@ -58,7 +58,9 @@ describe('PosterCard', () => {
       <PosterCard channel={movie} onOpen={onOpen} isBlocked parentalVisibility="lock" />
     );
     expect(container.querySelector('img')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Unlock Past Lives with PIN' }));
+    // It does not name the title to a screen reader either
+    expect(container.innerHTML).not.toContain('Past Lives');
+    fireEvent.click(screen.getByRole('button', { name: 'Enter PIN to watch' }));
     expect(onOpen).toHaveBeenCalledWith(movie);
   });
   it('blurs the artwork in blur mode', () => {
@@ -66,6 +68,19 @@ describe('PosterCard', () => {
       <PosterCard channel={movie} onOpen={vi.fn()} isBlocked parentalVisibility="blur" />
     );
     expect(container.querySelector('img')?.className).toMatch(/blur/);
+    expect(container.innerHTML).not.toContain('Past Lives');
+  });
+  it('does not name a blurred title without artwork', () => {
+    const { container } = render(
+      <PosterCard
+        channel={{ ...movie, logo: undefined }}
+        onOpen={vi.fn()}
+        isBlocked
+        parentalVisibility="blur"
+      />
+    );
+    expect(container.querySelector('[data-bars]')).not.toBeNull();
+    expect(container.innerHTML).not.toContain('Past Lives');
   });
 });
 

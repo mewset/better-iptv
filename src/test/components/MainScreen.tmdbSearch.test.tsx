@@ -300,7 +300,7 @@ describe('MainScreen: TMDB titles in the search', () => {
       blockedChannelIds: new Set([20]),
     });
     await search('lord of the rings');
-    expect(screen.getByRole('button', { name: /Unlock Sagan om ringen/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enter PIN to watch' })).toBeInTheDocument();
   });
 
   it('adds no film from outside the category the search runs in', async () => {
