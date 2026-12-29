@@ -21,7 +21,9 @@ A simple overview of new features and improvements.
 
 - Fixed a bug where your login could be visible when a stream failed to start
 - Fixed a bug where nothing would play on some older Linux versions, e.g. Ubuntu 22.04 and Debian 12
-- Fixed a bug where watch progress could end up on the wrong title after a playlist refresh
+- Fixed a bug where watch progress could be saved to the wrong title if the playlist was refreshed while you were watching
+- Fixed a bug where subtitles could come back in the next episode after you turned them off
+- Fixed a bug where a series that was slow to load could start after you switched profile
 - Fixed a bug where a series with many episodes wouldn't play on Windows (Issue: #125)
 
 ### Thanks
