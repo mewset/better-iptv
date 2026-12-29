@@ -7,7 +7,8 @@
 -- providers block accounts that ask too often.
 --
 -- A stream that never opened is left alone, so a dead channel still says so
--- at once.
+-- at once. Unless it was picked while the connection was lost, as with Next:
+-- then it is the one that is waited for.
 
 local options = require 'mp.options'
 local opts = { live = false }
@@ -23,6 +24,7 @@ local end_margin_secs = 10
 
 local entry           -- the playlist entry these are about
 local opened = false  -- it has played
+local down = false    -- the connection was lost, and nothing has opened since
 local attempts = 0
 local reopening = false -- the next start is ours, not a new entry
 local recovered = false -- an entry that failed to open plays after all
@@ -49,7 +51,7 @@ end
 
 -- Whether the entry stopped because its connection was lost
 local function lost()
-  if not opened then return false end
+  if not opened then return down and end_reason == 'error' end
   if end_reason == 'error' then return true end
   if end_reason ~= 'eof' then return false end
   -- A channel has no end, unless it is a recording: a file has a size. So has
@@ -70,7 +72,9 @@ end
 mp.register_event('start-file', function()
   stop_waiting()
   if not reopening then
-    entry, opened, attempts = mp.get_property_number('playlist-pos'), false, 0
+    entry, opened = mp.get_property_number('playlist-pos'), false
+    -- The provider has been asked these times already, whichever entry it was
+    if not down then attempts = 0 end
     resumed_at, position, duration, size, format = nil, nil, nil, nil, nil
   end
 end)
@@ -84,7 +88,7 @@ mp.add_hook('on_load', 50, function()
 end)
 
 mp.register_event('file-loaded', function()
-  opened, loaded_at = true, mp.get_time()
+  opened, down, loaded_at = true, false, mp.get_time()
   recovered = recovered or attempts > 0
   direct = mp.get_property('stream-path') == mp.get_property('path')
 end)
@@ -106,7 +110,7 @@ mp.add_hook('on_after_end_file', 50, function()
     return
   end
   if loaded_at and mp.get_time() - loaded_at >= steady_secs then attempts = 0 end
-  loaded_at = nil
+  loaded_at, down = nil, true
   attempts = attempts + 1
   local wait = waits[attempts]
   if not wait then
