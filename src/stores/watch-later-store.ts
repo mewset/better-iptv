@@ -221,9 +221,9 @@ async function takenOff(title: SavedTitle, message: string, mark?: HandMark) {
 /**
  * Tells of the titles that were waited for and that the list shows now, and
  * returns those still to be told of: the backend can know of a title before
- * its row is on screen. A title the parental controls block is told of once it
- * is unlocked: its card does not name it either. Never in place of an Undo,
- * which could not be had back; "New" in the list tells of them too.
+ * its row is on screen. A title the parental controls block is not named, as
+ * its card does not name it either. Never in place of an Undo, which could not
+ * be had back. "New" in the list tells of both.
  */
 function announceArrivals(
   playlistId: number,
