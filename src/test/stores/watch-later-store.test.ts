@@ -296,15 +296,20 @@ describe('titles that arrived', () => {
       expect(toast()).toBeNull();
     });
 
-    it('are told of as the list shows them: locked, or in a version that is allowed', async () => {
+    it('are not named where the list shows them locked, until they are unlocked', async () => {
       block([10], 'lock');
       list = [waited[0]];
       await load(1);
       list = [all[0]];
       await load(1);
-      expect(toast()?.message).toBe('Now in your library: Shrek 5');
+      expect(toast()).toBeNull();
 
-      usePlayerStore.getState().dismissToast();
+      usePlayerStore.setState({ parentalUnlocked: true });
+      await load(1);
+      expect(toast()?.message).toBe('Now in your library: Shrek 5');
+    });
+
+    it('are told of in a version that is allowed', async () => {
       block([20]);
       list = [waited[1]];
       await load(1);
