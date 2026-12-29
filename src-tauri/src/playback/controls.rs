@@ -78,6 +78,33 @@ mod tests {
         );
     }
 
+    /// What the buttons do can only be seen in mpv itself. Where there is none,
+    /// as on the build servers, this checks nothing.
+    #[test]
+    fn next_and_subtitles_off_hold_in_a_real_player() {
+        let dir = std::env::temp_dir().join(format!("biptv-controls-mpv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let test = dir.join("test.lua");
+        std::fs::write(&test, include_str!("controls_test.lua")).unwrap();
+        let subs = dir.join("subs.srt");
+        std::fs::write(&subs, "1\n00:00:00,000 --> 00:00:09,000\nHello\n").unwrap();
+        let entry = "av://lavfi:color=duration=20:size=64x64:rate=5";
+        let output = std::process::Command::new("mpv")
+            .args(["--no-config", "--vo=null", "--ao=null", "--length=20"])
+            .arg(format!("--script={}", test.display()))
+            .args([entry, entry, entry])
+            .env("BIPTV_CONTROLS", install(&dir).unwrap())
+            .env("BIPTV_SUBS", &subs)
+            .output();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let Ok(output) = output else {
+            eprintln!("skipped: no mpv here");
+            return;
+        };
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(said.contains("RESULT ok"), "{said}");
+    }
+
     #[test]
     fn install_writes_the_script_and_repairs_a_changed_one() {
         let dir = std::env::temp_dir().join(format!("biptv-controls-{}", std::process::id()));

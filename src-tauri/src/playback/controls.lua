@@ -199,7 +199,16 @@ local function target(id, x, y, rw, rh, fn)
 end
 
 local function playlist_count() return prop('playlist-count', 0) end
-local function playlist_pos() return prop('playlist-pos', 0) end
+-- The entry that plays, or played last: while reconnect.lua waits there is
+-- none, and Next goes on from the one that was lost
+local last_pos = 0
+mp.observe_property('playlist-pos', 'number', function(_, pos)
+  if pos and pos >= 0 then last_pos = pos end
+end)
+local function playlist_pos()
+  local pos = prop('playlist-pos', -1)
+  return pos >= 0 and pos or last_pos
+end
 -- Go to a playlist entry, playing: also when this one was paused
 local function play_entry(index)
   mp.commandv('playlist-play-index', tostring(index))
@@ -499,6 +508,7 @@ local function draw_tracks_panel(ass, anchor_x, anchor_hovered)
   local subs = { { id = 'sid-no', label = 'Off', selected = sid == false or sid == 'no', fn = function()
     mp.set_property('sid', 'no')
     mp.set_property('slang', '')
+    by_language.sid = nil
   end } }
   for _, t in ipairs(prop('track-list', {})) do
     if t.type == 'sub' then
