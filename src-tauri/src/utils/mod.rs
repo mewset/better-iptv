@@ -37,10 +37,11 @@ lazy_static! {
     // Userinfo in the authority: scheme://USER:PASS@host or scheme://USER@host
     static ref USERINFO_RE: Regex = Regex::new(r"(://)[^/@\s:]+(:[^/@\s]*)?@").unwrap();
 
-    // Any web address, split into scheme, userinfo, server and the rest. It ends
-    // at white space only: a quote can be part of a login
+    // A web address, split into scheme, userinfo, server and the rest of the
+    // line. An M3U login can hold a quote or a space, so nothing in the line
+    // is sure to end the address
     static ref ADDRESS_RE: Regex =
-        Regex::new(r#"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^/?\#\s]*@)?([^/?\#\s'"]*)\S*"#).unwrap();
+        Regex::new(r#"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^/?\#\s]*@)?([^/?\#\s'"]*).*"#).unwrap();
 }
 
 /// Mask credentials in URLs for safe logging
@@ -71,7 +72,7 @@ pub fn mask_credentials(url: &str) -> String {
     masked.into_owned()
 }
 
-/// Cut every web address in a text down to its server.
+/// Cut every line of a text off after the server of its first web address.
 ///
 /// For text the app did not write, such as mpv's output: a login can sit
 /// anywhere in an M3U address, and the address a provider redirects to
@@ -101,10 +102,9 @@ mod tests {
                 "Failed to open http://1.2.3.4:80/play/hls/eyJpdiI6==/c.m3u8?lvtoken=eyJ&r=1.",
                 "Failed to open http://1.2.3.4:80/…",
             ),
-            // The closing quote goes too: one inside a login looks the same
             (
                 "open 'https://me@mail.com:secret@h.tv?token=x' failed",
-                "open 'https://h.tv/… failed",
+                "open 'https://h.tv/…",
             ),
             (
                 "Failed to open http://h.tv/live/o'neil/secret/1.m3u8.",
@@ -115,12 +115,20 @@ mod tests {
                 "Failed to open http://h.tv/…",
             ),
             (
+                "Failed to open http://h.tv/live/o' neil/secret/1.m3u8.",
+                "Failed to open http://h.tv/…",
+            ),
+            (
+                "Failed to open http://h.tv/live/o\u{a0}neil/secret/1.m3u8.",
+                "Failed to open http://h.tv/…",
+            ),
+            (
                 "Failed to open http://o'neil:secret@h.tv/1.ts",
                 "Failed to open http://h.tv/…",
             ),
             (
                 "http://a.tv/secret -> rtsp://b.tv/secret now",
-                "http://a.tv/… -> rtsp://b.tv/… now",
+                "http://a.tv/…",
             ),
             (
                 "[curl] error: Failure when receiving data from the peer",
