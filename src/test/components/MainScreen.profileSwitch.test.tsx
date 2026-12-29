@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import MainScreen from '../../components/MainScreen';
 import { usePlayerStore } from '../../stores/player-store';
 import { useEpgStore } from '../../stores/epg-store';
 import type { Channel, Playlist } from '../../types';
+import { resetPlaybackGuard } from '../../lib/playGuard';
 import { renderSettled } from '../renderSettled';
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -139,6 +140,77 @@ describe('MainScreen: switching profile with a series open', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(calls('get_series_info')).toHaveLength(1);
     expect(calls('get_local_series_info')).toHaveLength(0);
+  });
+
+  describe('a series whose Play still waits for its episodes', () => {
+    const pilot = {
+      id: '901',
+      episode_num: 1,
+      title: 'Pilot',
+      container_extension: 'mkv',
+      season: 1,
+      info: {},
+    };
+
+    /** Presses Play and hands back the provider's answer, which is not given yet. */
+    async function playUnanswered() {
+      const base = mockedInvoke.getMockImplementation()!;
+      let answer: (info: unknown) => void = () => {};
+      let fail: (err: Error) => void = () => {};
+      mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === 'play_episode_with_season') return 'main';
+        if (cmd !== 'get_series_info') return base(cmd, args as never);
+        return new Promise((resolve, reject) => {
+          answer = resolve;
+          fail = reject;
+        });
+      });
+      await renderSettled(<MainScreen />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Play The Bear' }));
+      await waitFor(() => expect(calls('get_series_info')).toHaveLength(1));
+      return { answer: (info: unknown) => answer(info), fail: (err: Error) => fail(err) };
+    }
+
+    beforeEach(resetPlaybackGuard);
+
+    async function switchToCabin() {
+      fireEvent.click(screen.getByRole('button', { name: 'Home' }));
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Cabin' }));
+      await waitFor(() => expect(usePlayerStore.getState().activeProfileId).toBe(2));
+    }
+
+    const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
+
+    it('plays once they are there', async () => {
+      const { answer } = await playUnanswered();
+      answer({ ...seriesInfo, episodes: { '1': [pilot] } });
+      await waitFor(() => expect(calls('play_episode_with_season')).toHaveLength(1));
+    });
+
+    it('neither plays nor opens under another profile', async () => {
+      const { answer } = await playUnanswered();
+      await switchToCabin();
+      answer({ ...seriesInfo, episodes: { '1': [pilot] } });
+      await settle();
+      expect(calls('play_episode_with_season')).toHaveLength(0);
+      expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
+    });
+
+    it('does not open its page under another profile when the provider fails', async () => {
+      const { fail } = await playUnanswered();
+      await switchToCabin();
+      fail(new Error('gone'));
+      await settle();
+      expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
+    });
+
+    it('does nothing after a refresh, which can have given its id to another title', async () => {
+      const { answer } = await playUnanswered();
+      act(() => usePlayerStore.setState((s) => ({ playlistRefreshes: s.playlistRefreshes + 1 })));
+      answer({ ...seriesInfo, episodes: { '1': [pilot] } });
+      await settle();
+      expect(calls('play_episode_with_season')).toHaveLength(0);
+    });
   });
 
   it("the new profile opens on All, not on the old profile's category", async () => {

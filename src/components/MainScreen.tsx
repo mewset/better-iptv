@@ -1045,14 +1045,22 @@ export default function MainScreen() {
   const playSeries = useCallback(
     async (channel: Channel) => {
       if (!currentPlaylist) return;
+      // A provider can take its time. The series is not started once another
+      // profile is on screen, or a refresh may have given its id away.
+      const refreshes = usePlayerStore.getState().playlistRefreshes;
+      const isStale = () => {
+        const s = usePlayerStore.getState();
+        return s.currentPlaylist?.id !== currentPlaylist.id || s.playlistRefreshes !== refreshes;
+      };
       let info: SeriesInfo;
       try {
         info = await fetchSeriesInfo(channel.id, currentPlaylist);
       } catch (err) {
         logger.error('Failed to load series to play:', err);
-        openDetail(channel);
+        if (!isStale()) openDetail(channel);
         return;
       }
+      if (isStale()) return;
       // A failed start reports itself; the page stays closed
       try {
         const progress = useProgressStore.getState();
