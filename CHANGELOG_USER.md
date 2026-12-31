@@ -4,6 +4,16 @@ A simple overview of new features and improvements.
 
 ---
 
+## Unreleased
+
+### New Features
+
+- Added subtitle styles, and the player now remembers your subtitle size and style
+
+### Thanks
+
+- **@RyanBeckett** for the subtitle styles (PR: #127)
+
 ## Version 3.6.5 (December 29, 2026)
 
 ### New Features

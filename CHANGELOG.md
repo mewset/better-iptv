@@ -3,6 +3,20 @@
 All notable changes to Better IPTV will be documented in this file.
 This file is a developer-changelog, aimed towards development changes.
 
+## Unreleased
+
+### Added
+
+- **Subtitle styles, and a size and style the player remembers** (#127) - the subtitle panel in `playback/controls.lua` has a text size from 50 to 200 % in steps of 5 and the styles Outline, Shadow and Boxed; the tracks are in a list that folds out
+  - Size and style are saved apart, as `subtitle-size` and `subtitle-style` in the app data folder (script option `appearance_dir`), so two player windows do not overwrite each other's choice. Until one is picked, mpv's own settings apply
+  - `sub-scale-signs` is on, so a positioned ASS speaker follows the size like the other one. Authored signs follow it too, and they get the picked style
+  - The styles need `sub-border-style` (mpv 0.39). On an older mpv the panel has the size alone: Boxed drew no box there and Shadow a pale one
+  - Run in mpv 0.34.1, 0.37.0, 0.40.0 and 0.42.0 on Linux
+
+### Thanks
+
+- **@RyanBeckett** for the subtitle styles (PR: #127)
+
 ## [3.6.5] - 2026-12-29
 
 ### Added
