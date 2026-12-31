@@ -4,6 +4,10 @@ A simple overview of new features and improvements.
 
 ---
 
+## Unreleased
+
+- Choose Outline, Shadow or Boxed subtitles and adjust their size in 5% steps. The player remembers both choices the next time it opens.
+
 ## Version 3.6.5 (December 29, 2026)
 
 ### New Features

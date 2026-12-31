@@ -35,6 +35,8 @@ end
 local function pick_subtitles()
   mp.commandv('sub-add', os.getenv('BIPTV_SUBS'), 'auto', 'English', 'en')
   controls.open_tracks()
+  controls.press('subtitle-track')
+  controls.open_tracks()
   controls.press('sid-1')
   check('picked subtitles', mp.get_property('sid'), '1')
 end
@@ -42,7 +44,18 @@ end
 -- One step per entry that starts to play
 local steps = {
   function()
+    if os.getenv('BIPTV_PHASE') == 'restore' then
+      check('remembered size', math.floor(mp.get_property_number('sub-scale') * 100 + 0.5), 95)
+      check('remembered shadow', mp.get_property_number('sub-shadow-offset'), 2)
+      finish('ok')
+      return
+    end
+    controls.open_tracks()
+    controls.press('subsize--5')
+    controls.press('substyle-Shadow')
     pick_subtitles()
+    controls.open_tracks()
+    controls.press('subtitle-track')
     controls.open_tracks()
     controls.press('sid-no')
     controls.play_next()

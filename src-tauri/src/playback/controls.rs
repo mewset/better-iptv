@@ -37,6 +37,9 @@ pub fn args(controls: &PlayerControls) -> Vec<String> {
         format!("--script={}", controls.script.display()),
         option("live", if controls.live { "yes" } else { "no" }),
     ];
+    if let Some(dir) = controls.script.parent() {
+        args.push(option("appearance_dir", &dir.to_string_lossy()));
+    }
     if let Some(series) = controls.series.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push(option("series", series.trim()));
     }
@@ -62,6 +65,7 @@ mod tests {
             [
                 "--script=/data/player-controls.lua",
                 "--script-opts-append=biptv-player-live=yes",
+                "--script-opts-append=biptv-player-appearance_dir=/data",
             ]
         );
     }
@@ -73,6 +77,7 @@ mod tests {
             [
                 "--script=/data/player-controls.lua",
                 "--script-opts-append=biptv-player-live=no",
+                "--script-opts-append=biptv-player-appearance_dir=/data",
                 "--script-opts-append=biptv-player-series=The Expanse",
             ]
         );
@@ -89,20 +94,30 @@ mod tests {
         let subs = dir.join("subs.srt");
         std::fs::write(&subs, "1\n00:00:00,000 --> 00:00:09,000\nHello\n").unwrap();
         let entry = "av://lavfi:color=duration=20:size=64x64:rate=5";
-        let output = std::process::Command::new("mpv")
+        let script = install(&dir).unwrap();
+        let mut command = std::process::Command::new("mpv");
+        command
             .args(["--no-config", "--vo=null", "--ao=null", "--length=20"])
             .arg(format!("--script={}", test.display()))
+            .arg(format!(
+                "--script-opts-append=biptv-player-appearance_dir={}",
+                dir.display()
+            ))
             .args([entry, entry, entry])
-            .env("BIPTV_CONTROLS", install(&dir).unwrap())
-            .env("BIPTV_SUBS", &subs)
-            .output();
+            .env("BIPTV_CONTROLS", script)
+            .env("BIPTV_SUBS", &subs);
+        for phase in ["save", "restore"] {
+            let output = command.env("BIPTV_PHASE", phase).output();
+            match output {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                output => {
+                    let output = output.unwrap();
+                    let said = String::from_utf8_lossy(&output.stdout);
+                    assert!(said.contains("RESULT ok"), "{phase}: {said}");
+                }
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
-        let Ok(output) = output else {
-            eprintln!("skipped: no mpv here");
-            return;
-        };
-        let said = String::from_utf8_lossy(&output.stdout);
-        assert!(said.contains("RESULT ok"), "{said}");
     }
 
     #[test]

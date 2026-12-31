@@ -14,13 +14,14 @@
 
 local assdraw = require 'mp.assdraw'
 local options = require 'mp.options'
+local utils = require 'mp.utils'
 local unpack = unpack or table.unpack
 
 -- A viewer who turned mpv's controls off (osc=no in mpv.conf) has others in
 -- their place, such as uosc: leave those alone
 if not mp.get_property_bool('osc', true) then return end
 
-local opts = { live = false, series = '' }
+local opts = { appearance_dir = '', live = false, series = '' }
 options.read_options(opts, 'biptv-player')
 
 local FONT = 'Noto Sans'
@@ -112,6 +113,8 @@ local ICONS = {
   unfull = 'm 7 1 l 9 1 l 9 9 l 1 9 l 1 7 l 7 7 m 15 1 l 17 1 l 17 7 l 23 7 l 23 9 l 15 9 m 1 15 l 9 15 l 9 23 l 7 23 l 7 17 l 1 17 m 15 15 l 23 15 l 23 17 l 17 17 l 17 23 l 15 23',
   -- Two crossed bars
   close = 'm 3 5 l 5 3 l 12 10 l 19 3 l 21 5 l 14 12 l 21 19 l 19 21 l 12 14 l 5 21 l 3 19 l 10 12',
+  chevron = 'm 5 8 l 7 6 l 12 11 l 17 6 l 19 8 l 12 15',
+  chevron_up = 'm 5 16 l 7 18 l 12 13 l 17 18 l 19 16 l 12 9',
   check = 'm 3 12 l 5 10 l 9 14 l 19 4 l 21 6 l 9 18',
 }
 
@@ -468,18 +471,83 @@ local function draw_columns_panel(ass, anchor_x, anchor_hovered, cols, colw)
   end
 end
 
-local function subtitle_sizes()
-  local scale = prop('sub-scale', 1)
-  local sizes = {}
-  for _, opt in ipairs({ { 'Small', 0.8 }, { 'Medium', 1 }, { 'Large', 1.3 } }) do
-    table.insert(sizes, {
-      id = 'subsize-' .. opt[1],
-      label = opt[1],
-      selected = math.abs(scale - opt[2]) < 0.05,
-      fn = function() mp.set_property_number('sub-scale', opt[2]) end,
-    })
+-- A positioned speaker cue can be classified as a sign by libass.
+-- Include it when scaling, without stripping positioning or speaker colours.
+mp.set_property_native('sub-scale-signs', true)
+
+local subtitle_styles = {
+  { name = 'Outline', border = 'outline-and-shadow', outline = 1.65, shadow = 0 },
+  { name = 'Shadow', border = 'outline-and-shadow', outline = 0, shadow = 2 },
+  { name = 'Boxed', border = 'opaque-box', outline = 3, shadow = 0 },
+}
+
+-- Each preference has its own fixed-width record. A window changing size
+-- cannot overwrite a newer style picked in another window. Open existing
+-- records without truncating them, including when two windows first save.
+local function preference_path(key)
+  if opts.appearance_dir ~= '' then
+    return utils.join_path(opts.appearance_dir, 'subtitle-' .. key)
   end
-  return sizes
+end
+
+local function read_preference(key)
+  local path = preference_path(key)
+  local file = path and io.open(path, 'rb')
+  if not file then return end
+  local value = file:read(8)
+  file:close()
+  if value and #value == 8 then return value:match('^(%S+)%s*$') end
+end
+
+local function save_preference(key, value)
+  local path = preference_path(key)
+  if not path then return end
+  local file = io.open(path, 'r+b')
+  if not file then
+    local empty = io.open(path, 'ab')
+    if empty then empty:close(); file = io.open(path, 'r+b') end
+  end
+  if file then
+    local written = file:write(string.format('%-8s', value))
+    local closed = file:close()
+    if written and closed then return end
+  end
+  mp.msg.warn('Could not save subtitle ' .. key)
+end
+
+local function apply_subtitle_size(percent)
+  mp.set_property_number('sub-scale', percent / 100)
+  mp.set_property_number('secondary-sub-scale', percent / 100)
+end
+
+local function set_subtitle_style(style)
+  mp.set_property('sub-border-style', style.border)
+  if not mp.set_property_number('sub-outline-size', style.outline) then
+    mp.set_property_number('sub-border-size', style.outline)
+  end
+  mp.set_property_number('sub-shadow-offset', style.shadow)
+  -- Styled tracks have their own style table. Replace just the border fields,
+  -- leaving language colours, positioning, and unrelated user options intact.
+  local override_option = mp.get_property_native('sub-ass-style-overrides') and 'sub-ass-style-overrides' or 'sub-ass-force-style'
+  local overrides = {}
+  for _, entry in ipairs(prop(override_option, {})) do
+    if not entry:match('^BorderStyle=') and not entry:match('^Outline=') and not entry:match('^Shadow=') then
+      table.insert(overrides, entry)
+    end
+  end
+  table.insert(overrides, 'BorderStyle=' .. (style.border == 'opaque-box' and '3' or '1'))
+  table.insert(overrides, 'Outline=' .. style.outline)
+  table.insert(overrides, 'Shadow=' .. style.shadow)
+  mp.set_property_native(override_option, overrides)
+end
+
+local saved_size = tonumber(read_preference('size') or '')
+if saved_size and saved_size >= 50 and saved_size <= 200 and saved_size % 5 == 0 then
+  apply_subtitle_size(saved_size)
+end
+local saved_style = read_preference('style')
+for _, style in ipairs(subtitle_styles) do
+  if style.name == saved_style then set_subtitle_style(style) end
 end
 
 -- A stream's video renditions ("1080p · 5.2 Mb/s"); most streams have one
@@ -504,6 +572,7 @@ mp.register_event('start-file', function()
   end
 end)
 
+local track_picker_open = false
 local function draw_tracks_panel(ass, anchor_x, anchor_hovered)
   -- The choice holds for the episodes after this one too: each new file
   -- picks its tracks afresh, by language, so the language is kept as well
@@ -511,6 +580,7 @@ local function draw_tracks_panel(ass, anchor_x, anchor_hovered)
   local subs = { { id = 'sid-no', label = 'Off', selected = sid == false or sid == 'no', fn = function()
     mp.set_property('sid', 'no')
     mp.set_property('slang', '')
+    by_language.sid = nil
   end } }
   for _, t in ipairs(prop('track-list', {})) do
     if t.type == 'sub' then
@@ -523,8 +593,96 @@ local function draw_tracks_panel(ass, anchor_x, anchor_hovered)
       end })
     end
   end
-  draw_columns_panel(ass, anchor_x, anchor_hovered,
-    { { 'Subtitles', subs }, { 'Subtitle size', subtitle_sizes() } }, 300)
+  local pw, ph = 540 * s, 318 * s
+  local px = math.max(10 * s, math.min(w - pw - 20 * s, anchor_x - pw / 2))
+  local py = h - 120 * s - ph
+  local row = 46 * s
+  local shown = math.min(#subs, math.max(1, math.floor((py - 20 * s) / row)))
+  local extra = track_picker_open and shown * row or 0
+  if not anchor_hovered and not inside(px, py - extra, pw, ph + extra + 40 * s) then
+    panel = nil
+    track_picker_open = false
+    col_offset.Subtitles = nil
+    return
+  end
+
+  local function control(id, x, y, width, height, fn, selected)
+    local hovered = target(id, x, y, width, height, fn)
+    rounded(ass, x, y, width, height, 6 * s, selected and ACCENT or hovered and BUFFERED or TRACK)
+    rounded(ass, x + 2 * s, y + 2 * s, width - 4 * s, height - 4 * s, 5 * s, PANEL)
+  end
+
+  target('subtitle-panel', px, py - extra, pw, ph + extra, function() end)
+  rounded(ass, px, py - extra, pw, ph + extra, 12 * s, PANEL)
+  local selected_index = 1
+  for i, item in ipairs(subs) do
+    if item.selected then selected_index = i end
+  end
+  if track_picker_open then
+    local off = math.min(col_offset.Subtitles or math.max(0, selected_index - shown), #subs - shown)
+    col_offset.Subtitles = off
+    for i = 1, shown do
+      local item = subs[off + i]
+      local y = py - extra + (i - 1) * row
+      local hovered = target(item.id, px, y, pw, row, function()
+        item.fn()
+        track_picker_open = false
+        col_offset.Subtitles = nil
+      end)
+      clip_box = { math.floor(px), math.floor(y), math.ceil(px + pw - 20 * s), math.ceil(y + row) }
+      text(ass, px + 28 * s, y + row / 2, item.label, 24 * s, item.selected and ACCENT or hovered and WHITE or GREY, 4, item.selected)
+      clip_box = nil
+    end
+    table.insert(scroll_regions, { x = px, y = py - extra, w = pw, h = extra, key = 'Subtitles', max = #subs - shown })
+  end
+
+  local left, right = px + 24 * s, px + pw - 24 * s
+  text(ass, left, py + 43 * s, 'Subtitles', 34 * s, WHITE, 4, true)
+  local tx, tw = right - 240 * s, 240 * s
+  control('subtitle-track', tx, py + 20 * s, tw, row, function()
+    track_picker_open = not track_picker_open
+    col_offset.Subtitles = nil
+  end)
+  clip_box = { math.floor(tx), math.floor(py), math.ceil(right - 35 * s), math.ceil(py + 70 * s) }
+  text(ass, tx + 12 * s, py + 43 * s, subs[selected_index].label, 24 * s, WHITE, 4)
+  clip_box = nil
+  icon(ass, right - 32 * s, py + 32 * s, 22 * s, track_picker_open and ICONS.chevron or ICONS.chevron_up, GREY)
+  rect(ass, left, py + 84 * s, right - left, 1 * s, TRACK)
+
+  local percent = math.floor(prop('sub-scale', 1) * 100 + 0.5)
+  local cy = py + 127 * s
+  text(ass, left, cy, 'Text size', 26 * s, WHITE, 4, true)
+  text(ass, right - 104 * s, cy, percent .. '%', 28 * s, WHITE, 5, true)
+  for _, delta in ipairs({ -5, 5 }) do
+    local x = right - (delta < 0 and 208 or 48) * s
+    local next_size = math.max(50, math.min(200, 5 * math.floor(percent / 5 + 0.5) + delta))
+    control('subsize-' .. delta, x, cy - 24 * s, 48 * s, 48 * s, function()
+      apply_subtitle_size(next_size)
+      save_preference('size', tostring(next_size))
+    end)
+    text(ass, x + 24 * s, cy, delta < 0 and '−' or '+', 32 * s, next_size == percent and GREY or WHITE, 5)
+  end
+
+  text(ass, left, py + 180 * s, 'Style', 26 * s, WHITE, 4, true)
+  local gap = 10 * s
+  local sw = (right - left - 2 * gap) / 3
+  local border = prop('sub-border-style', 'outline-and-shadow')
+  local shadow = prop('sub-shadow-offset', 0)
+  local current = border ~= 'outline-and-shadow' and 'Boxed' or shadow > 0 and 'Shadow' or 'Outline'
+  for i, style in ipairs(subtitle_styles) do
+    local x, y = left + (i - 1) * (sw + gap), py + 202 * s
+    control('substyle-' .. style.name, x, y, sw, 94 * s, function()
+      set_subtitle_style(style)
+      save_preference('style', style.name)
+    end, current == style.name)
+    rounded(ass, x + 12 * s, y + 9 * s, sw - 24 * s, 44 * s, 4 * s, BUFFERED)
+    local cx = x + sw / 2
+    if style.name == 'Boxed' then rect(ass, cx - 27 * s, y + 11 * s, 54 * s, 40 * s, ON_ACCENT) end
+    event(ass, cx, y + 31 * s, WHITE, '00',
+      string.format('{\\fn%s\\fs%d\\b1\\bord%.1f\\shad%.1f\\3c&H000000&\\4c&H000000&}Aa',
+        FONT, 32 * s, style.name == 'Outline' and 2 * s or 0, style.shadow * s), 5)
+    text(ass, cx, y + 72 * s, style.name, 23 * s, current == style.name and ACCENT or WHITE, 5)
+  end
 end
 
 -- The gear: playback speed, how the picture fills the window, and the
@@ -842,7 +1000,10 @@ local function draw_now()
     end)
     local lk = tracks_hover and 1.2 or 1
     icon(ass, rx - size * lk / 2, cy - size * lk / 2, size * lk, ICONS.subs_lines, WHITE)
-    if tracks_hover then panel = 'tracks' end
+    if tracks_hover then
+      if panel ~= 'tracks' then track_picker_open = false end
+      panel = 'tracks'
+    end
     local tracks_x = rx
     rx = rx - 116 * s
     local episodes_hover, episodes_x = false, rx
