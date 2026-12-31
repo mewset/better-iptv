@@ -3,10 +3,6 @@
 All notable changes to Better IPTV will be documented in this file.
 This file is a developer-changelog, aimed towards development changes.
 
-## Unreleased
-
-- The player subtitle panel saves size and style independently in the app data directory. Positioned ASS speaker cues follow the subtitle scale on mpv versions with `sub-scale-signs`.
-
 ## [3.6.5] - 2026-12-29
 
 ### Added

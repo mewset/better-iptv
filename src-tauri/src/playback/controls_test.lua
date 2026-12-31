@@ -32,6 +32,9 @@ local function check(what, got, wanted)
   end
 end
 
+-- Before mpv 0.39 there are no styles to pick
+local has_styles = mp.get_property('sub-border-style') ~= nil
+
 local function pick_subtitles()
   mp.commandv('sub-add', os.getenv('BIPTV_SUBS'), 'auto', 'English', 'en')
   controls.open_tracks()
@@ -46,13 +49,13 @@ local steps = {
   function()
     if os.getenv('BIPTV_PHASE') == 'restore' then
       check('remembered size', math.floor(mp.get_property_number('sub-scale') * 100 + 0.5), 95)
-      check('remembered shadow', mp.get_property_number('sub-shadow-offset'), 2)
+      check('remembered shadow', mp.get_property_number('sub-shadow-offset'), has_styles and 2 or 0)
       finish('ok')
       return
     end
     controls.open_tracks()
     controls.press('subsize--5')
-    controls.press('substyle-Shadow')
+    check('offers styles', pcall(controls.press, 'substyle-Shadow'), has_styles)
     pick_subtitles()
     controls.open_tracks()
     controls.press('subtitle-track')

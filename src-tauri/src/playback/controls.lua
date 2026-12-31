@@ -475,11 +475,13 @@ end
 -- Include it when scaling, without stripping positioning or speaker colours.
 mp.set_property_native('sub-scale-signs', true)
 
-local subtitle_styles = {
+-- The styles need `sub-border-style` (mpv 0.39): an older mpv draws no box
+-- and a pale shadow, so there the panel has the size alone
+local subtitle_styles = mp.get_property('sub-border-style') and {
   { name = 'Outline', border = 'outline-and-shadow', outline = 1.65, shadow = 0 },
   { name = 'Shadow', border = 'outline-and-shadow', outline = 0, shadow = 2 },
   { name = 'Boxed', border = 'opaque-box', outline = 3, shadow = 0 },
-}
+} or {}
 
 -- Each preference has its own fixed-width record. A window changing size
 -- cannot overwrite a newer style picked in another window. Open existing
@@ -522,15 +524,12 @@ end
 
 local function set_subtitle_style(style)
   mp.set_property('sub-border-style', style.border)
-  if not mp.set_property_number('sub-outline-size', style.outline) then
-    mp.set_property_number('sub-border-size', style.outline)
-  end
+  mp.set_property_number('sub-outline-size', style.outline)
   mp.set_property_number('sub-shadow-offset', style.shadow)
   -- Styled tracks have their own style table. Replace just the border fields,
   -- leaving language colours, positioning, and unrelated user options intact.
-  local override_option = mp.get_property_native('sub-ass-style-overrides') and 'sub-ass-style-overrides' or 'sub-ass-force-style'
   local overrides = {}
-  for _, entry in ipairs(prop(override_option, {})) do
+  for _, entry in ipairs(prop('sub-ass-style-overrides', {})) do
     if not entry:match('^BorderStyle=') and not entry:match('^Outline=') and not entry:match('^Shadow=') then
       table.insert(overrides, entry)
     end
@@ -538,7 +537,7 @@ local function set_subtitle_style(style)
   table.insert(overrides, 'BorderStyle=' .. (style.border == 'opaque-box' and '3' or '1'))
   table.insert(overrides, 'Outline=' .. style.outline)
   table.insert(overrides, 'Shadow=' .. style.shadow)
-  mp.set_property_native(override_option, overrides)
+  mp.set_property_native('sub-ass-style-overrides', overrides)
 end
 
 local saved_size = tonumber(read_preference('size') or '')
@@ -593,7 +592,7 @@ local function draw_tracks_panel(ass, anchor_x, anchor_hovered)
       end })
     end
   end
-  local pw, ph = 540 * s, 318 * s
+  local pw, ph = 540 * s, (#subtitle_styles > 0 and 318 or 170) * s
   local px = math.max(10 * s, math.min(w - pw - 20 * s, anchor_x - pw / 2))
   local py = h - 120 * s - ph
   local row = 46 * s
@@ -663,6 +662,7 @@ local function draw_tracks_panel(ass, anchor_x, anchor_hovered)
     text(ass, x + 24 * s, cy, delta < 0 and '−' or '+', 32 * s, next_size == percent and GREY or WHITE, 5)
   end
 
+  if #subtitle_styles == 0 then return end
   text(ass, left, py + 180 * s, 'Style', 26 * s, WHITE, 4, true)
   local gap = 10 * s
   local sw = (right - left - 2 * gap) / 3
